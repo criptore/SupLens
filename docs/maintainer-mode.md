@@ -35,8 +35,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: criptore/SupLens@main
-        with:
-          since-hours: 2
 ```
 
 That's it: no account, no server, and nothing leaves GitHub except requests to the npm registry.
@@ -47,7 +45,7 @@ That's it: no account, no server, and nothing leaves GitHub except requests to t
 | --- | --- | --- |
 | `packages` | name in `package.json` | Space-separated npm packages to watch (useful for monorepos). |
 | `manifest` | `package.json` | Where to read the package name from. |
-| `since-hours` | `25` | How far back to look. Keep it longer than the schedule; an issue is only opened once per release (see below). |
+| `since-hours` | `25` | How far back to look. Keep the default even with an hourly schedule: scheduled runs can be delayed or fail, and an issue is only opened once per release (see below). |
 | `fail-on` | `suspicious` | `review` also raises an alarm for medium findings. |
 | `create-issues` | `true` | Set to `false` to only fail the run and write the job summary. |
 | `github-token` | `github.token` | Reads your source (private repositories work) and opens issues. |

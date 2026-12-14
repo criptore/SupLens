@@ -56,8 +56,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: criptore/SupLens@main
-        with:
-          since-hours: 2
 ```
 
 ### Check any release from the command line
