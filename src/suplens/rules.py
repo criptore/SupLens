@@ -7,10 +7,12 @@ library that has always made HTTP calls isn't flagged for it on every release.
 
 from __future__ import annotations
 
+import json
 import math
 import posixpath
 import re
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from suplens.findings import Finding, Severity
@@ -163,8 +165,55 @@ MAX_EVIDENCE = 3
 _SNIPPET = 60
 
 
-def is_code(path: str) -> bool:
-    return posixpath.splitext(path)[1].lower() in CODE_EXTENSIONS
+def _norm(path: str) -> str:
+    path = path.strip()
+    return posixpath.normpath(path) if path else path
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+def entry_points(files: Mapping[str, bytes]) -> frozenset[str]:
+    """Files that package.json makes runnable: main, module, browser, bin, exports, and
+    any packaged file named in a script (``node setup``, ``sh ./install``)."""
+    raw = files.get("package.json")
+    if raw is None:
+        return frozenset()
+    try:
+        pkg = json.loads(raw.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return frozenset()
+    if not isinstance(pkg, dict):
+        return frozenset()
+    targets = []
+    for key in ("main", "module", "browser", "bin", "exports"):
+        targets += _strings(pkg.get(key))
+    found = {_norm(t) for t in targets if t}
+    for script in _strings(pkg.get("scripts")):
+        for token in re.split(r"[\s;&|()<>=\"']+", script):
+            if token and _norm(token) in files:
+                found.add(_norm(token))
+    return frozenset(p for p in found if p in files)
+
+
+def is_code(path: str, data: bytes | None = None, entries: frozenset[str] = frozenset()) -> bool:
+    """Code by extension, by shebang, by being a package.json entry point, or an
+    extensionless text file (install scripts often have no extension)."""
+    ext = posixpath.splitext(path)[1].lower()
+    if ext in CODE_EXTENSIONS or path in entries:
+        return True
+    if data is None:
+        return False
+    if data.startswith(b"#!"):
+        return True
+    return ext == "" and not is_binary(path, data)
 
 
 def is_binary(path: str, data: bytes) -> bool:
@@ -227,12 +276,19 @@ def rule_info(rule_id: str) -> tuple[Severity, str]:
     return _EXTRA_RULES[rule_id]
 
 
-def new_content_findings(path: str, new: bytes, old: bytes | None, *, origin: str) -> list[Finding]:
+def new_content_findings(
+    path: str,
+    new: bytes,
+    old: bytes | None,
+    *,
+    origin: str,
+    entries: frozenset[str] = frozenset(),
+) -> list[Finding]:
     """Findings for rule hits in ``new`` that ``old`` didn't already have.
 
     ``origin`` says what the baseline is, e.g. "since 1.2.3" or "not in the repository".
     """
-    if not is_code(path) or is_binary(path, new):
+    if not is_code(path, new, entries) or is_binary(path, new):
         return []
     new_hits = content_matches(decode(new))
     old_hits = content_matches(decode(old)) if old is not None else {}
