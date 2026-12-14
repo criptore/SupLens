@@ -64,11 +64,21 @@ def _scripts(pkg: dict) -> dict[str, str]:
 
 
 def _deps(pkg: dict) -> dict[str, str]:
+    """Dependencies npm installs: regular, optional, and (npm 7+) peers that
+    peerDependenciesMeta doesn't mark optional."""
     deps: dict[str, str] = {}
     for key in ("dependencies", "optionalDependencies"):
         section = pkg.get(key)
         if isinstance(section, dict):
             deps.update({k: str(v) for k, v in section.items()})
+    peers, meta = pkg.get("peerDependencies"), pkg.get("peerDependenciesMeta")
+    meta = meta if isinstance(meta, dict) else {}
+    if isinstance(peers, dict):
+        for name, spec in peers.items():
+            info = meta.get(name)
+            if isinstance(info, dict) and info.get("optional") is True:
+                continue
+            deps.setdefault(name, str(spec))
     return deps
 
 

@@ -212,3 +212,18 @@ def test_code_named_like_docs_is_still_checked(name):
 def test_plain_docs_are_skipped(name):
     package = {"package.json": package_json().encode(), name: b"Copyright (c) someone"}
     assert compare_with_source(package, {"package.json": package["package.json"]}, ref="v1") == []
+
+
+def test_peer_dependencies_count_unless_optional():
+    old = {"package.json": package_json().encode()}
+    new = {
+        "package.json": package_json(
+            peerDependencies={"evil": "github:evil/evil", "opt": "github:x/opt"},
+            peerDependenciesMeta={"opt": {"optional": True}},
+        ).encode()
+    }
+    found = compare_releases(new, old, old_version="1.0.0")
+    remote = [f.evidence[0] for f in found if f.rule == "remote-dependency"]
+    assert remote == ["evil: github:evil/evil"]
+    added = [f for f in found if f.rule == "new-dependencies"][0]
+    assert added.evidence == ["evil"]
