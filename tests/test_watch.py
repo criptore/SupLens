@@ -55,9 +55,12 @@ def test_watch_opens_one_issue_per_flagged_release():
     assert issue["labels"] == ["suplens"]
     assert "postinstall" in issue["body"] and "| high |" in issue["body"]
 
-    # The next scheduled run sees the same release again: no duplicate issue.
+    # The next scheduled run sees the same release again: no duplicate issue, and the job
+    # doesn't fail again for an alarm that is already raised.
     again = run_watch(["widget"], since=SINCE, tracker=tracker, fetch=_web(), log=lambda _: None)
-    assert again.flagged and not again.issues
+    assert not again.flagged and not again.issues
+    assert [r.release.version for r in again.already_reported] == ["1.0.1"]
+    assert "already reported" in step_summary(again)
     assert len(gh.created) == 1
 
 

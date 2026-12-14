@@ -57,13 +57,15 @@ That's it: no account, no server, and nothing leaves GitHub except requests to t
 - **Public repositories have public issues.** An issue only says that SupLens flagged the release
   and why. If you'd rather keep alarms private, set `create-issues: false` and rely on failed-run
   notifications.
-- **Tag your releases** (`v1.2.3`, `1.2.3` or `name@1.2.3`) or publish from a clean Git checkout
-  so npm records the commit. That is how SupLens matches a release to your code; a release with
-  neither gets fewer checks.
+- **Tag your releases** (`v1.2.3`, `1.2.3` or `name@1.2.3`) or publish from a clean, pushed Git
+  checkout so npm records the commit. In maintainer mode, a release that matches neither a
+  commit nor a tag of your repository is treated as suspicious and opens an issue: that is
+  exactly what a release published with a stolen token looks like.
 - **One issue per release** is based on the issue title, read at the start of each run. Keep
   the `concurrency` group above: two runs at the same time could both open an issue. If you run
   `suplens watch` from somewhere else too (another workflow, a cron job), give it the same group
-  or expect the occasional duplicate.
+  or expect the occasional duplicate. Once its issue exists, a flagged release is listed as
+  "already reported" and no longer fails later runs.
 - **Incomplete checks don't pass silently.** If GitHub or npm can't be reached, the run fails and
   the job summary says which part didn't run, even when everything else looked fine.
 - **False alarm?** Close the issue, and please

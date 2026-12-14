@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -120,6 +120,8 @@ class WatchOutcome:
     flagged: list[CheckResult]
     issues: list[str]
     errors: list[str]
+    # Flagged in an earlier run (its issue exists): listed, but no longer fails the job.
+    already_reported: list[CheckResult] = field(default_factory=list)
 
 
 def run_watch(
@@ -170,9 +172,13 @@ def run_watch(
             outcome.errors += [f"{name}@{version}: {error}" for error in result.errors]
             if result.verdict == VERDICT_OK or SEVERITY_ORDER[result.verdict] < threshold:
                 continue
-            outcome.flagged.append(result)
             title = issue_title(result)
-            if tracker and title not in existing:
+            if tracker and title in existing:
+                outcome.already_reported.append(result)
+                log("  already reported in an earlier run")
+                continue
+            outcome.flagged.append(result)
+            if tracker:
                 try:
                     url = tracker.open(title, issue_body(result))
                 except Exception as exc:  # noqa: BLE001 (report it, keep watching)
@@ -195,6 +201,8 @@ def step_summary(outcome: WatchOutcome) -> str:
         if result.verdict == VERDICT_OK and not result.complete:
             icon = "❔"
         note = "" if result.complete else " (incomplete)"
+        if any(r is result for r in outcome.already_reported):
+            note += " (already reported)"
         lines.append(f"- {icon} `{r.name}@{r.version}`: {result.verdict}{note}")
     for error in outcome.errors:
         lines.append(f"- ❌ {error}")
