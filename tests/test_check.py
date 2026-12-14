@@ -260,3 +260,32 @@ def test_check_mode_does_not_call_the_github_api():
     web = _fork_web(reachable=False)
     check_release("widget", "1.0.1", fetch=web)
     assert not any(u.startswith(API) for u in web.requested)
+
+
+def test_hidden_entries_make_the_release_suspicious():
+    import gzip
+
+    def entry(name, content):
+        info = tarfile.TarInfo(name)
+        info.size = len(content)
+        return info.tobuf(format=tarfile.USTAR_FORMAT) + content + b"\0" * (-len(content) % 512)
+
+    tgz = gzip.compress(
+        entry("package/package.json", CLEAN["package.json"].encode())
+        + entry("package/index.js", CLEAN["index.js"].encode())
+        + b"\0" * 512
+        + entry("package/index.js", WORM["bundle.js"].encode())
+        + b"\0" * 1024
+    )
+    web = FakeWeb()
+    web.publish("widget", {"1.0.0": CLEAN, "1.0.1": CLEAN})
+    url = "https://registry.npmjs.org/widget/-/widget-1.0.1.tgz"
+    web.routes[url] = tgz
+    data = json.loads(web.routes["https://registry.npmjs.org/widget"])
+    data["versions"]["1.0.1"]["dist"]["integrity"] = integrity(tgz)
+    web.routes["https://registry.npmjs.org/widget"] = json.dumps(data).encode()
+    result = check_release("widget", "1.0.1", compare_source=False, fetch=web)
+    rules = {f.rule for f in result.findings}
+    # What npm installs (the second index.js) is what gets analysed, and the trick is flagged.
+    assert {"tarball-hidden-entries", "credential-files", "exfiltration-shape"} <= rules
+    assert result.verdict == "suspicious"

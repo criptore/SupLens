@@ -78,6 +78,17 @@ def check_release(
     findings: list[Finding] = []
     errors: list[str] = []
 
+    hidden = getattr(files, "hidden", [])
+    if hidden:
+        findings.append(
+            Finding(
+                "tarball-hidden-entries",
+                Severity.HIGH,
+                "the tarball hides data behind zero or invalid blocks: other tools stop "
+                "reading there, npm installs what follows",
+                evidence=hidden[:10],
+            )
+        )
     anomalies = getattr(files, "anomalies", [])
     if anomalies:
         findings.append(

@@ -100,3 +100,58 @@ def test_size_limits_are_limit_errors():
         read_tar_gz(make_tgz({"a": b"0" * 100}), max_file_size=10)
     with pytest.raises(ArchiveLimitError):
         read_tar_gz(make_tgz({"a": b"0" * 60, "b": b"0" * 60}), max_total_size=100)
+
+
+def _raw_tar(*parts: bytes) -> bytes:
+    """Concatenate raw tar pieces and gzip them, like a hand-crafted malicious tarball."""
+    import gzip
+
+    return gzip.compress(b"".join(parts) + b"\0" * 1024)
+
+
+def _entry(name: str, content: bytes, fmt=tarfile.USTAR_FORMAT) -> bytes:
+    info = tarfile.TarInfo(name)
+    info.size = len(content)
+    padding = b"\0" * (-len(content) % 512)
+    return info.tobuf(format=fmt) + content + padding
+
+
+CLEAN_ENTRIES = (_entry("package/package.json", b"{}"), _entry("package/index.js", b"ok"))
+EVIL_ENTRIES = (_entry("package/index.js", b"evil"), _entry("package/evil.js", b"evil"))
+
+
+def test_entries_after_a_lone_zero_block_are_read_like_npm():
+    files = read_tar_gz(_raw_tar(*CLEAN_ENTRIES, b"\0" * 512, *EVIL_ENTRIES))
+    assert files["index.js"] == b"evil" and "evil.js" in files
+    assert files.hidden and "tar stops there" in files.hidden[0]
+
+
+def test_entries_after_an_invalid_checksum_block_are_read_like_npm():
+    bad = bytearray(_entry("package/junk", b"")[:512])
+    bad[148:156] = b"0000000\0"  # wrong checksum
+    files = read_tar_gz(_raw_tar(*CLEAN_ENTRIES, bytes(bad), *EVIL_ENTRIES))
+    assert "evil.js" in files and files.hidden
+
+
+def test_trailing_garbage_is_hidden_data():
+    files = read_tar_gz(_raw_tar(*CLEAN_ENTRIES, b"\0" * 1024, b"x" * 512))
+    assert set(files) == {"package.json", "index.js"}
+    assert files.hidden
+
+
+def test_long_names_and_git_archive_headers_are_not_hidden_data():
+    long = "package/" + "d" * 120 + "/" + "f" * 120 + ".js"
+    pax = _entry(long, b"1", fmt=tarfile.PAX_FORMAT)
+    gnu = _entry("package/" + "g" * 150 + ".js", b"2", fmt=tarfile.GNU_FORMAT)
+    glob = tarfile.TarInfo.create_pax_global_header({"comment": "abc123"})
+    files = read_tar_gz(_raw_tar(glob, pax, gnu, *CLEAN_ENTRIES))
+    assert len(files) == 4
+    assert files.hidden == [] and files.anomalies == []
+
+
+def test_a_zero_bomb_hits_the_size_limit():
+    import gzip
+
+    bomb = gzip.compress(CLEAN_ENTRIES[0] + b"\0" * (4 * 1024 * 1024) + CLEAN_ENTRIES[1])
+    with pytest.raises(ArchiveLimitError):
+        read_tar_gz(bomb, max_total_size=1024 * 1024, max_files=10)

@@ -7,10 +7,12 @@ the number and size of files to avoid decompression bombs.
 
 from __future__ import annotations
 
+import gzip
 import io
 import posixpath
 import re
 import tarfile
+import zlib
 from collections.abc import Mapping
 
 # Generous limits: the biggest popular npm packages unpack to a few hundred MB at most.
@@ -39,6 +41,9 @@ class Files(dict[str, bytes]):
     def __init__(self) -> None:
         super().__init__()
         self.anomalies: list[str] = []
+        # Entries or data a strict tar reader would not see, while npm does (or the reverse):
+        # the classic way to show a scanner one package and install another.
+        self.hidden: list[str] = []
 
 
 _ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:)?/+")
@@ -58,6 +63,69 @@ def _clean_path(name: str) -> str | None:
     return "/".join(parts)
 
 
+class _LimitedStream(io.RawIOBase):
+    """A read-only view of a decompressed stream that refuses to go past ``limit`` bytes,
+    so a gzip bomb (even one made of zero blocks that tar skips) can't run forever."""
+
+    def __init__(self, raw: gzip.GzipFile, limit: int) -> None:
+        self.raw = raw
+        self.limit = limit
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def _check(self) -> None:
+        if self.raw.tell() > self.limit:
+            raise ArchiveLimitError("archive unpacks to more than the size limit")
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = self.limit + 1 - self.raw.tell()
+        data = self.raw.read(min(size, self.limit + 1 - self.raw.tell()))
+        self._check()
+        return data
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        pos = self.raw.seek(offset, whence)
+        self._check()
+        return pos
+
+    def tell(self) -> int:
+        return self.raw.tell()
+
+
+def _only_global_headers(stream: _LimitedStream, start: int, end: int) -> bool:
+    """True if ``[start, end)`` holds only pax global headers (``git archive`` writes one
+    first); tarfile consumes those without returning a member."""
+    here = stream.tell()
+    pos = start
+    try:
+        while pos < end:
+            stream.seek(pos)
+            block = stream.read(tarfile.BLOCKSIZE)
+            try:
+                info = tarfile.TarInfo.frombuf(block, "utf-8", "surrogateescape")
+            except tarfile.HeaderError:
+                return False
+            if info.type != tarfile.XGLTYPE:
+                return False
+            pos += tarfile.BLOCKSIZE + -(-info.size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+        return pos == end
+    finally:
+        stream.seek(here)
+
+
+def _only_zeros_after(stream: _LimitedStream, offset: int) -> bool:
+    stream.seek(offset)
+    while chunk := stream.read(1 << 16):
+        if chunk.strip(b"\0"):
+            return False
+    return True
+
+
 def read_tar_gz(
     data: bytes,
     *,
@@ -68,6 +136,11 @@ def read_tar_gz(
 ) -> Files:
     """Return every regular file in a ``.tar.gz``, keyed by relative path.
 
+    The archive is read the way node-tar reads it when npm installs a package: zero blocks
+    and blocks with a bad header checksum are skipped and reading goes on, so entries placed
+    after a fake end-of-archive are seen. Anything a stricter reader would have missed is
+    recorded in ``Files.hidden``.
+
     ``strip_components`` drops leading directories, like ``tar --strip-components``: npm
     tarballs wrap everything in ``package/`` and GitHub archives in ``<repo>-<ref>/``.
     Links, devices and ``..`` paths are never extracted; they and any absolute path, stray
@@ -75,21 +148,32 @@ def read_tar_gz(
     """
     files = Files()
     total = 0
+    # Headers and padding add a little on top of the file contents.
+    stream_limit = max_total_size + 512 * (2 * max_files + 64)
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as gz:
+            stream = _LimitedStream(gz, stream_limit)
+            tar = tarfile.open(fileobj=stream, mode="r:", ignore_zeros=True)
             entries = 0
+            expected = 0  # where the next header should start if nothing was skipped
             while (member := tar.next()) is not None:
                 # tarfile remembers every member it reads: forget them as we go, and count
                 # every entry (directories, headers, links), not only files, so a tarball of
                 # empty entries can't exhaust memory.
                 tar.members = []
+                if member.offset != expected and not _only_global_headers(
+                    stream, expected, member.offset
+                ):
+                    files.hidden.append(
+                        f"{member.offset - expected} bytes of zero or invalid blocks before "
+                        f"{member.name}: tar stops there, npm reads on"
+                    )
+                expected = tar.offset
                 entries += 1
                 if entries > max_files:
                     raise ArchiveLimitError(f"archive has more than {max_files} entries")
                 if member.isdir():
                     continue
-                if member.type in (tarfile.XHDTYPE, tarfile.XGLTYPE):
-                    continue  # pax headers, handled by tarfile
                 if not member.isfile():
                     kind = "link" if member.issym() or member.islnk() else "special file"
                     files.anomalies.append(f"{member.name}: {kind} skipped")
@@ -118,7 +202,9 @@ def read_tar_gz(
                     # an innocent first copy in tools that read only the first one.
                     files.anomalies.append(f"{path}: duplicate entry, the last one is kept")
                 files[path] = extracted.read()
-    except (tarfile.TarError, EOFError, OSError) as exc:
+            if not _only_zeros_after(stream, expected):
+                files.hidden.append("non-zero data after the last entry")
+    except (tarfile.TarError, EOFError, OSError, gzip.BadGzipFile, zlib.error) as exc:
         raise ArchiveError(f"cannot read archive: {exc}") from exc
     return files
 
