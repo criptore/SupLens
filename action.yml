@@ -23,7 +23,7 @@ inputs:
     required: false
     default: suspicious
   create-issues:
-    description: Open an issue in this repository for each flagged release (needs `issues: write`).
+    description: "Open an issue in this repository for each flagged release (needs `issues: write`)."
     required: false
     default: "true"
   github-token:
