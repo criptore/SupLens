@@ -90,3 +90,31 @@ def test_monorepo_directory_with_dot_prefix():
     web.repo_archive("acme/widget", "v1.0.0", {"packages/core/index.js": "x"})
     lookup = find_source(_release(repository_directory="./packages/core"), fetch=web)
     assert lookup.tree.files == {"index.js": b"x"}
+
+
+def test_monorepo_without_directory_finds_the_package():
+    web = FakeWeb()
+    web.repo_archive(
+        "acme/widget",
+        "v1.0.0",
+        {
+            "package.json": '{"name": "widget-monorepo"}',
+            "packages/widget/package.json": '{"name": "widget"}',
+            "packages/widget/index.js": "x",
+            "packages/other/package.json": '{"name": "other"}',
+            "node_modules/widget/package.json": '{"name": "widget"}',
+        },
+    )
+    lookup = find_source(_release(), fetch=web)
+    assert set(lookup.tree.files) == {"package.json", "index.js"}
+
+
+def test_root_package_is_kept_when_names_match():
+    web = FakeWeb()
+    web.repo_archive(
+        "acme/widget",
+        "v1.0.0",
+        {"package.json": '{"name": "widget"}', "examples/a/package.json": '{"name": "widget"}'},
+    )
+    lookup = find_source(_release(), fetch=web)
+    assert "examples/a/package.json" in lookup.tree.files

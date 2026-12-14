@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import urllib.parse
 from dataclasses import dataclass
@@ -93,6 +94,31 @@ def _download(
     return read_tar_gz(data, strip_components=1)
 
 
+def _manifest_name(raw: bytes) -> str | None:
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    return data.get("name") if isinstance(data, dict) else None
+
+
+def package_directory(files: dict[str, bytes], name: str) -> str:
+    """Where ``name`` lives in a repository, for monorepos that don't set
+    ``repository.directory``: the root if its package.json has that name, else the shallowest
+    directory whose package.json does, else the root."""
+    root = files.get("package.json")
+    if root is not None and _manifest_name(root) == name:
+        return ""
+    matches = [
+        path[: -len("/package.json")]
+        for path, raw in files.items()
+        if path.endswith("/package.json")
+        and "node_modules/" not in path
+        and _manifest_name(raw) == name
+    ]
+    return min(matches, key=lambda p: (p.count("/"), p)) if matches else ""
+
+
 @dataclass(frozen=True)
 class SourceLookup:
     tree: SourceTree | None
@@ -145,5 +171,7 @@ def find_source(
             continue
         if release.repository_directory:
             files = subtree(files, release.repository_directory)
+        else:
+            files = subtree(files, package_directory(files, release.name))
         return SourceLookup(SourceTree(repo, ref, kind, files), repo, tried, git_head_missing)
     return SourceLookup(None, repo, tried, git_head_missing)
