@@ -4,7 +4,7 @@ import json
 
 from helpers import FakeWeb, package_json
 
-from suplens import report
+from suplens import http, report
 from suplens.check import check_release
 
 CLEAN = {"package.json": package_json(), "index.js": "module.exports = (s) => s.padStart(2);\n"}
@@ -66,3 +66,42 @@ def test_reports():
     assert data["findings"][0]["severity"] == "high"
     text = report.to_text(result)
     assert text.startswith("widget@1.0.1") and "SUSPICIOUS" in text
+
+
+def test_source_failure_makes_the_check_incomplete():
+    web = FakeWeb()
+    v2 = {**CLEAN, "index.js": CLEAN["index.js"] + "// faster\n"}
+    web.publish("widget", {"1.0.0": CLEAN, "1.0.1": v2})
+
+    def fetch(url):
+        if "codeload" in url:
+            raise http.HTTPError(url, 403, "Forbidden")
+        return web(url)
+
+    result = check_release("widget", "1.0.1", fetch=fetch)
+    assert result.verdict == "ok" and not result.complete
+    assert "403" in result.errors[0]
+    data = json.loads(report.to_json(result))
+    assert data["complete"] is False and data["errors"]
+    assert "INCOMPLETE" in report.to_text(result)
+
+
+def test_findings_survive_a_source_failure():
+    web = _web()
+
+    def fetch(url):
+        if "codeload" in url:
+            raise http.HTTPError(url, 500, "Server Error")
+        return web(url)
+
+    result = check_release("widget", "1.0.1", fetch=fetch)
+    assert result.verdict == "suspicious" and not result.complete
+
+
+def test_explicit_previous_is_reported():
+    web = FakeWeb()
+    web.publish("widget", {"1.0.0": CLEAN, "1.1.0": CLEAN, "1.2.0": CLEAN})
+    result = check_release("widget", "1.2.0", previous="1.0.0", compare_source=False, fetch=web)
+    assert result.release.previous_version == "1.1.0"
+    assert json.loads(report.to_json(result))["previous_version"] == "1.0.0"
+    assert "compared with 1.0.0" in report.to_text(result)

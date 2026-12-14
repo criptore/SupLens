@@ -50,7 +50,10 @@ def _build_parser() -> argparse.ArgumentParser:
     check = sub.add_parser(
         "check",
         help="check one release, e.g. suplens check axios@1.8.2",
-        description="Check one npm release. Exit code: 0 ok, 1 flagged, 2 usage, 3 error.",
+        description=(
+            "Check one npm release. "
+            "Exit code: 0 ok, 1 flagged, 2 usage, 3 error or incomplete check."
+        ),
     )
     check.add_argument("spec", help="<package>@<version> (the version can be a dist-tag)")
     check.add_argument("--previous", metavar="VERSION", help="release to compare against")
@@ -173,7 +176,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"suplens: {exc}", file=sys.stderr)
             return EXIT_ERROR
         print(report.to_json(result) if args.json else report.to_text(result, show_info=args.all))
-        return _exit_code(result.verdict, args.fail_on)
+        code = _exit_code(result.verdict, args.fail_on)
+        if code == EXIT_OK and not result.complete:
+            return EXIT_ERROR
+        return code
 
     if args.command == "watch":
         return _watch(args, parser)

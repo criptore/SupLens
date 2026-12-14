@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from suplens import http, npm
+from suplens.archive import ArchiveError
 from suplens.compare import compare_releases, compare_with_source
 from suplens.findings import Finding, Severity, verdict
 from suplens.source import SourceError, SourceLookup, find_source
@@ -15,10 +16,17 @@ class CheckResult:
     release: npm.Release
     source: SourceLookup | None
     findings: list[Finding] = field(default_factory=list)
+    previous_version: str | None = None  # the baseline actually compared against
+    errors: list[str] = field(default_factory=list)  # checks that could not run
 
     @property
     def verdict(self) -> str:
         return verdict(self.findings)
+
+    @property
+    def complete(self) -> bool:
+        """False when part of the check failed, so ``ok`` can't be trusted."""
+        return not self.errors
 
     def to_dict(self) -> dict:
         source = None
@@ -33,10 +41,12 @@ class CheckResult:
         return {
             "package": self.release.name,
             "version": self.release.version,
-            "previous_version": self.release.previous_version,
+            "previous_version": self.previous_version,
             "published_at": self.release.published_at,
             "source": source,
             "verdict": self.verdict,
+            "complete": self.complete,
+            "errors": self.errors,
             "findings": [f.to_dict() for f in sorted(self.findings, key=lambda f: -f.severity)],
         }
 
@@ -55,12 +65,14 @@ def check_release(
     release = npm.get_release(name, version, fetch=fetch)
     files = npm.download_files(release, fetch=fetch)
     findings: list[Finding] = []
+    errors: list[str] = []
 
     old_version = previous or release.previous_version
     if old_version:
         old_release = npm.get_release(name, old_version, fetch=fetch)
         old_files = npm.download_files(old_release, fetch=fetch)
-        findings += compare_releases(files, old_files, old_version=old_release.version)
+        old_version = old_release.version  # resolves a dist-tag given as --previous
+        findings += compare_releases(files, old_files, old_version=old_version)
     else:
         findings.append(
             Finding("first-release", Severity.INFO, "no earlier release to compare with")
@@ -76,14 +88,20 @@ def check_release(
                 fetch=fetch,
                 github_token=github_token,
             )
-        except SourceError as exc:
-            findings.append(
-                Finding("source-unavailable", Severity.LOW, f"could not download the source: {exc}")
-            )
+        except (SourceError, ArchiveError, http.HTTPError) as exc:
+            # Not the same as "no matching tag": the comparison didn't happen at all, so the
+            # result must not read as a clean bill of health.
+            errors.append(f"could not compare with the source repository: {exc}")
         else:
             findings += _source_findings(release, lookup, files)
 
-    return CheckResult(release=release, source=lookup, findings=findings)
+    return CheckResult(
+        release=release,
+        source=lookup,
+        findings=findings,
+        previous_version=old_version,
+        errors=errors,
+    )
 
 
 def _source_findings(

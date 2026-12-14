@@ -40,8 +40,10 @@ def test_check_rejects_bad_spec():
 
 
 class _FakeResult:
-    def __init__(self, findings):
+    def __init__(self, findings, errors=()):
         self.findings = findings
+        self.errors = list(errors)
+        self.complete = not self.errors
 
     @property
     def verdict(self):
@@ -73,3 +75,17 @@ def test_errors_exit_3(monkeypatch, capsys):
     monkeypatch.setattr(check_module, "check_release", boom)
     assert main(["check", "widget@1.0.0"]) == 3
     assert "not found" in capsys.readouterr().err
+
+
+def test_incomplete_check_is_not_a_clean_pass(monkeypatch):
+    result = _FakeResult([], errors=["could not compare with the source repository: 403"])
+    monkeypatch.setattr(check_module, "check_release", lambda *a, **k: result)
+    monkeypatch.setattr("suplens.report.to_text", lambda r, show_info=False: "out")
+    assert main(["check", "widget@1.0.0"]) == 3
+
+
+def test_incomplete_check_still_reports_flags(monkeypatch):
+    result = _FakeResult([Finding("x", Severity.HIGH, "msg")], errors=["boom"])
+    monkeypatch.setattr(check_module, "check_release", lambda *a, **k: result)
+    monkeypatch.setattr("suplens.report.to_text", lambda r, show_info=False: "out")
+    assert main(["check", "widget@1.0.0"]) == 1

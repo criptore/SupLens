@@ -41,5 +41,11 @@ def to_text(result: CheckResult, *, show_info: bool = False) -> str:
             lines.append(f"           {item}")
     if shown:
         lines.append("")
+    for error in result.errors:
+        lines.append(f"[ERROR]  {error}")
+    if result.errors:
+        lines.append("")
     lines.append(_VERDICTS.get(result.verdict, "SUSPICIOUS: this release needs attention now"))
+    if not result.complete:
+        lines.append("INCOMPLETE: some checks could not run, so this verdict is partial")
     return "\n".join(lines)
