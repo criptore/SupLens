@@ -190,3 +190,25 @@ def test_aliases_and_local_specs_are_flagged(spec):
     old = {"package.json": package_json(dependencies={"a": "^1"}).encode()}
     new = {"package.json": package_json(dependencies={"a": spec}).encode()}
     assert "remote-dependency" in _by_rule(compare_releases(new, old, old_version="1.0.0"))
+
+
+@pytest.mark.parametrize("name", ["license.js", "lib/history.js", "notice.mjs"])
+def test_code_named_like_docs_is_still_checked(name):
+    evil = b"require('fs').readFileSync(process.env.HOME + '/.ssh/id_rsa')"
+    package = {"package.json": package_json().encode(), name: evil}
+    source = {"package.json": package_json().encode(), name: b"module.exports = 'MIT'"}
+    found = _by_rule(compare_with_source(package, source, ref="v1.0.0"))
+    assert found["file-differs-from-repo"].evidence == [name]
+    assert found["credential-files"].severity == Severity.HIGH
+    missing = _by_rule(
+        compare_with_source(package, {"package.json": package["package.json"]}, ref="v1")
+    )
+    assert missing["file-not-in-repo"].evidence == [name]
+
+
+@pytest.mark.parametrize(
+    "name", ["LICENSE", "LICENSE-MIT", "README.md", "CHANGELOG.md", "README.zh-CN.md"]
+)
+def test_plain_docs_are_skipped(name):
+    package = {"package.json": package_json().encode(), name: b"Copyright (c) someone"}
+    assert compare_with_source(package, {"package.json": package["package.json"]}, ref="v1") == []

@@ -32,7 +32,19 @@ _BUILD_DIR_RE = re.compile(
 )
 _GENERATED_RE = re.compile(r"\.(?:d\.[cm]?ts|map|min\.js|min\.css|tsbuildinfo)$")
 _SOURCE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".coffee", ".jsx", ".svelte", ".vue")
-_DOC_RE = re.compile(r"^(?:readme|license|licence|changelog|history|notice|authors)(?:\.|$)", re.I)
+# Documentation npm always ships. Only plain-text spellings count: license.js or
+# lib/history.js are code and are checked like any other file.
+_DOC_RE = re.compile(
+    r"^(?:readme|license|licence|copying|changelog|changes|history|notice|authors)"
+    r"(?:-[\w-]+)?(?:(?:\.[A-Za-z-]+)?\.(?:md|markdown|txt|rst|adoc))?$",
+    re.I,
+)
+
+
+def _is_doc(path: str, data: bytes, entries: frozenset[str]) -> bool:
+    if path in entries or data.startswith(b"#!"):
+        return False
+    return bool(_DOC_RE.match(posixpath.basename(path)))
 
 
 def _package_json(files: FileMap) -> dict:
@@ -262,9 +274,9 @@ def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[
     unbuilt: list[str] = []  # looks like build output, but no build script was recognised
     generated, modified = 0, []
     for path in sorted(package):
-        if path == "package.json" or _DOC_RE.match(posixpath.basename(path)):
-            continue
         data = package[path]
+        if path == "package.json" or _is_doc(path, data, entries):
+            continue
         in_repo = source.get(path)
         if in_repo is not None and in_repo.replace(b"\r\n", b"\n") == data.replace(b"\r\n", b"\n"):
             continue
