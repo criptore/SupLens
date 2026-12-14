@@ -5,7 +5,7 @@ from test_check import CLEAN, WORM
 
 from suplens import cli, http
 from suplens.github import IssueTracker
-from suplens.watch import recent_versions, run_watch, step_summary
+from suplens.watch import _cell, recent_versions, run_watch, step_summary
 
 
 class FakeGitHub:
@@ -143,3 +143,26 @@ def test_incomplete_checks_are_reported():
     outcome = run_watch(["widget"], since=later, fetch=fetch, log=lambda _: None)
     assert any("widget@1.0.0" in e and "source repository" in e for e in outcome.errors)
     assert "(incomplete)" in step_summary(outcome)
+
+
+def test_cells_render_literally():
+    cell = _cell("@evil/pkg [click](https://x.test) <img src=x> | **bold** `code`")
+    for raw in ("@", "[", "]", "<", ">", "|", "*", "`"):
+        assert raw not in cell
+    assert "&#64;evil/pkg" in cell
+
+
+def test_watch_opens_an_issue_for_an_untagged_worm_release():
+    web = FakeWeb()
+    web.publish("widget", {"1.0.0": CLEAN, "1.0.1": WORM}, git_heads={"1.0.1": "f00d"})
+    gh = FakeGitHub()
+    outcome = run_watch(
+        ["widget"],
+        since=SINCE,
+        tracker=IssueTracker("acme/widget", gh),
+        fetch=web,
+        log=lambda _: None,
+    )
+    assert outcome.flagged and len(gh.created) == 1
+    body = gh.created[0]["body"]
+    assert "commit f00d" in body

@@ -53,9 +53,31 @@ def issue_title(result: CheckResult) -> str:
     return f"SupLens: {result.release.name}@{result.release.version} needs a look"
 
 
+_MARKDOWN_ESCAPES = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "|": "&#124;",
+    "[": "&#91;",
+    "]": "&#93;",
+    "@": "&#64;",  # no @mentions from package or file names
+    "`": "&#96;",
+    "*": "&#42;",
+    "_": "&#95;",
+    "#": "&#35;",
+}
+
+
 def _cell(text: str) -> str:
-    """Make text safe inside a Markdown table cell and inline code."""
-    return text.replace("|", "/").replace("`", "'").replace("\n", " ")
+    """Plain text that renders literally inside a Markdown table cell (no links, mentions,
+    HTML or formatting, whatever a package or file name contains)."""
+    text = " ".join(text.split())
+    return "".join(_MARKDOWN_ESCAPES.get(ch, ch) for ch in text)
+
+
+def _code_cell(text: str) -> str:
+    """Text for a code span inside a table cell: only backticks and pipes need handling."""
+    return " ".join(text.split()).replace("`", "'").replace("|", "/")
 
 
 def issue_body(result: CheckResult) -> str:
@@ -79,7 +101,7 @@ def issue_body(result: CheckResult) -> str:
     for f in sorted(result.findings, key=lambda f: -f.severity):
         if f.severity == Severity.INFO:
             continue
-        evidence = "<br>".join(f"`{_cell(e[:150])}`" for e in f.evidence[:3])
+        evidence = "<br>".join(f"`{_code_cell(e[:150])}`" for e in f.evidence[:3])
         message = _cell(f.message)
         lines.append(f"| {f.severity} | {message}{'<br>' + evidence if evidence else ''} |")
     for error in result.errors:
@@ -133,7 +155,12 @@ def run_watch(
         for version in versions:
             try:
                 result = check_release(
-                    name, version, repo=repo, fetch=fetch, github_token=github_token
+                    name,
+                    version,
+                    repo=repo,
+                    fetch=fetch,
+                    github_token=github_token,
+                    maintainer=True,
                 )
             except Exception as exc:  # noqa: BLE001
                 outcome.errors.append(f"{name}@{version}: {exc}")

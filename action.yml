@@ -55,7 +55,7 @@ runs:
         if [ "$SUPLENS_ISSUES" = "true" ]; then
           args+=(--issues-repo "$GITHUB_REPOSITORY")
         fi
-        # Word splitting is intended: package names never contain spaces.
-        # shellcheck disable=SC2206
-        args+=($SUPLENS_PACKAGES)
+        # Split on whitespace without glob expansion.
+        read -ra packages <<< "$SUPLENS_PACKAGES"
+        args+=("${packages[@]}")
         suplens "${args[@]}"
