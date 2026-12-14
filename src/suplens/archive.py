@@ -81,8 +81,8 @@ def read_tar_gz(
 
 def subtree(files: FileMap, directory: str) -> dict[str, bytes]:
     """Return the files under ``directory``, with paths made relative to it."""
-    directory = directory.strip("/")
-    if not directory:
+    directory = posixpath.normpath(directory.replace("\\", "/").strip("/"))
+    if directory in (".", ""):
         return dict(files)
     prefix = directory + "/"
     return {path[len(prefix) :]: data for path, data in files.items() if path.startswith(prefix)}

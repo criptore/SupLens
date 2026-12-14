@@ -46,3 +46,11 @@ def test_subtree():
     files = {"packages/a/index.js": b"1", "packages/b/index.js": b"2"}
     assert subtree(files, "packages/a/") == {"index.js": b"1"}
     assert subtree(files, "") == files
+
+
+def test_subtree_normalises_the_directory():
+    files = {"packages/core/index.js": b"1", "README.md": b"r"}
+    assert subtree(files, "./packages/core") == {"index.js": b"1"}
+    assert subtree(files, "packages//core/") == {"index.js": b"1"}
+    assert subtree(files, ".") == files
+    assert subtree(files, "./") == files
