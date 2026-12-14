@@ -1,0 +1,245 @@
+"""The two comparisons at the heart of SupLens.
+
+1. **Release vs. previous release**: what did version N add that N-1 didn't have?
+2. **Release vs. source repository**: is every file in the tarball backed by the repository?
+"""
+
+from __future__ import annotations
+
+import json
+import posixpath
+import re
+from collections.abc import Mapping
+
+from suplens.findings import Finding, Severity
+from suplens.rules import (
+    INSTALL_HOOKS,
+    is_binary,
+    is_code,
+    new_content_findings,
+    risky_path_finding,
+)
+
+FileMap = Mapping[str, bytes]
+
+# Files that are commonly generated at build or publish time and never committed.
+_BUILD_DIR_RE = re.compile(
+    r"^(?:dist|build|lib|out|esm|cjs|umd|es|es6|module|bundle|bundles|types|typings|_esm|_cjs"
+    r"|fesm\d*|esm\d*|browser|min)/"
+)
+_GENERATED_RE = re.compile(r"\.(?:d\.[cm]?ts|map|min\.js|min\.css|tsbuildinfo)$")
+_SOURCE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".coffee", ".jsx", ".svelte", ".vue")
+_DOC_RE = re.compile(r"^(?:readme|license|licence|changelog|history|notice|authors)(?:\.|$)", re.I)
+
+
+def _package_json(files: FileMap) -> dict:
+    raw = files.get("package.json")
+    if raw is None:
+        return {}
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _scripts(pkg: dict) -> dict[str, str]:
+    scripts = pkg.get("scripts")
+    return {k: str(v) for k, v in scripts.items()} if isinstance(scripts, dict) else {}
+
+
+def _deps(pkg: dict) -> dict[str, str]:
+    deps: dict[str, str] = {}
+    for key in ("dependencies", "optionalDependencies"):
+        section = pkg.get(key)
+        if isinstance(section, dict):
+            deps.update({k: str(v) for k, v in section.items()})
+    return deps
+
+
+_REMOTE_SPEC_RE = re.compile(
+    r"^(?:https?:|git(?:\+\w+)?:|github:|gitlab:|bitbucket:|file:|[\w-]+/[\w.-]+(?:#|$))"
+)
+
+
+def _install_hook_findings(new: dict, old: dict, *, origin: str) -> list[Finding]:
+    findings = []
+    new_scripts, old_scripts = _scripts(new), _scripts(old)
+    for hook in INSTALL_HOOKS:
+        if hook not in new_scripts or new_scripts[hook] == old_scripts.get(hook):
+            continue
+        verb = "added" if hook not in old_scripts else "changed"
+        findings.append(
+            Finding(
+                rule="install-script",
+                severity=Severity.HIGH,
+                message=f"package.json {verb} a `{hook}` script ({origin})",
+                path="package.json",
+                evidence=[new_scripts[hook][:200]],
+            )
+        )
+    return findings
+
+
+def _dependency_findings(new: dict, old: dict, *, origin: str) -> list[Finding]:
+    findings = []
+    new_deps, old_deps = _deps(new), _deps(old)
+    added = sorted(set(new_deps) - set(old_deps))
+    for name in added:
+        spec = new_deps[name]
+        if _REMOTE_SPEC_RE.match(spec):
+            findings.append(
+                Finding(
+                    rule="remote-dependency",
+                    severity=Severity.MEDIUM,
+                    message=f"new dependency {name} comes from outside the registry ({origin})",
+                    path="package.json",
+                    evidence=[f"{name}: {spec}"],
+                )
+            )
+    if added:
+        findings.append(
+            Finding(
+                rule="new-dependencies",
+                severity=Severity.INFO,
+                message=f"{len(added)} new runtime dependencies ({origin})",
+                path="package.json",
+                evidence=added[:10],
+            )
+        )
+    return findings
+
+
+def compare_releases(new: FileMap, old: FileMap, *, old_version: str) -> list[Finding]:
+    """Findings for what release N added or changed compared with release N-1."""
+    origin = f"new since {old_version}"
+    findings: list[Finding] = []
+
+    new_pkg, old_pkg = _package_json(new), _package_json(old)
+    findings += _install_hook_findings(new_pkg, old_pkg, origin=origin)
+    findings += _dependency_findings(new_pkg, old_pkg, origin=origin)
+
+    for path in sorted(new):
+        data = new[path]
+        before = old.get(path)
+        if before == data:
+            continue
+        if before is None:
+            if (risky := risky_path_finding(path, origin=origin)) is not None:
+                findings.append(risky)
+            if is_binary(path, data):
+                findings.append(
+                    Finding(
+                        rule="binary",
+                        severity=Severity.MEDIUM,
+                        message=f"{path} is a new binary file ({origin})",
+                        path=path,
+                    )
+                )
+                continue
+        findings += new_content_findings(path, data, before, origin=origin)
+    return findings
+
+
+def _is_expected_build_output(path: str, source: FileMap) -> bool:
+    if _BUILD_DIR_RE.match(path) or _GENERATED_RE.search(path):
+        return True
+    stem, ext = posixpath.splitext(path)
+    if ext.lower() in (".js", ".cjs", ".mjs"):
+        # index.js generated from index.ts, or from src/index.ts.
+        base = posixpath.basename(stem)
+        for candidate_dir in (posixpath.dirname(path), "src", "lib"):
+            for src_ext in _SOURCE_EXTS:
+                if posixpath.join(candidate_dir, base + src_ext) in source:
+                    return True
+    return False
+
+
+def _has_build_step(pkg: dict) -> bool:
+    scripts = _scripts(pkg)
+    return any(s in scripts for s in ("build", "prepare", "prepack", "prepublishOnly", "compile"))
+
+
+def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[Finding]:
+    """Findings for tarball files that the repository at ``ref`` doesn't account for."""
+    origin = f"not in the repository at {ref}"
+    findings: list[Finding] = []
+
+    pkg, repo_pkg = _package_json(package), _package_json(source)
+    if "package.json" in source:
+        findings += _install_hook_findings(pkg, repo_pkg, origin=f"not in the repository at {ref}")
+        extra = sorted(set(_deps(pkg)) - set(_deps(repo_pkg)))
+        if extra:
+            findings.append(
+                Finding(
+                    rule="dependency-not-in-repo",
+                    severity=Severity.MEDIUM,
+                    message=f"published package.json has dependencies the repo doesn't ({ref})",
+                    path="package.json",
+                    evidence=extra[:10],
+                )
+            )
+    builds = _has_build_step(repo_pkg) or any(p.endswith((".ts", ".tsx")) for p in source)
+
+    unexplained, generated, modified = [], 0, []
+    for path in sorted(package):
+        if path == "package.json" or _DOC_RE.match(posixpath.basename(path)):
+            continue
+        data = package[path]
+        in_repo = source.get(path)
+        if in_repo is not None and in_repo.replace(b"\r\n", b"\n") == data.replace(b"\r\n", b"\n"):
+            continue
+        expected = _is_expected_build_output(path, source)
+        if in_repo is None:
+            if (risky := risky_path_finding(path, origin=origin)) is not None:
+                findings.append(risky)
+            if expected:
+                generated += 1
+            elif is_binary(path, data):
+                findings.append(
+                    Finding("binary", Severity.MEDIUM, f"{path} is a binary file ({origin})", path)
+                )
+            elif is_code(path):
+                unexplained.append(path)
+                findings += new_content_findings(path, data, None, origin=origin)
+        elif not expected:
+            # Build output is covered by the release-vs-release comparison instead: scanning
+            # it against hand-written sources would flag every bundle.
+            if is_code(path):
+                modified.append(path)
+            findings += new_content_findings(path, data, in_repo, origin=f"differs from {ref}")
+
+    if unexplained:
+        findings.append(
+            Finding(
+                rule="file-not-in-repo",
+                severity=Severity.LOW if builds else Severity.HIGH,
+                message=(
+                    f"{len(unexplained)} code file(s) in the package are not in the repository"
+                    + (
+                        " (the project has a build step, so they may be generated)"
+                        if builds
+                        else ""
+                    )
+                ),
+                evidence=unexplained[:10],
+            )
+        )
+    if modified:
+        findings.append(
+            Finding(
+                rule="file-differs-from-repo",
+                severity=Severity.LOW if builds else Severity.MEDIUM,
+                message=f"{len(modified)} code file(s) differ from the repository at {ref}",
+                evidence=modified[:10],
+            )
+        )
+    if generated:
+        findings.append(
+            Finding(
+                rule="build-output",
+                severity=Severity.INFO,
+                message=f"{generated} file(s) look like build output and aren't in the repository",
+            )
+        )
+    return findings
