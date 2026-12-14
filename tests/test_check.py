@@ -186,3 +186,77 @@ def test_tarball_anomalies_are_findings():
     found = {f.rule: f for f in result.findings}
     assert "duplicate" in found["tarball-anomaly"].evidence[0]
     assert result.verdict == "review"
+
+
+def test_integrity_mismatch_is_a_high_finding():
+    web = FakeWeb()
+    web.publish("widget", {"1.0.0": CLEAN, "1.0.1": CLEAN})
+    url = "https://registry.npmjs.org/widget/-/widget-1.0.1.tgz"
+    web.routes[url] = web.routes[url] + b"tampered"
+    result = check_release("widget", "1.0.1", fetch=web)
+    assert [f.rule for f in result.findings] == ["integrity-mismatch"]
+    assert result.verdict == "suspicious"
+
+
+def test_oversized_tarball_is_a_high_finding(monkeypatch):
+    monkeypatch.setattr("suplens.npm.read_tar_gz", _limited_reader)
+    web = FakeWeb()
+    web.publish("widget", {"1.0.0": CLEAN, "1.0.1": {**CLEAN, "pad.bin": "0" * 100}})
+    result = check_release("widget", "1.0.1", fetch=web)
+    assert [f.rule for f in result.findings] == ["oversized-tarball"]
+    assert result.verdict == "suspicious"
+
+
+def _limited_reader(data, strip_components=1):
+    from suplens.archive import read_tar_gz
+
+    return read_tar_gz(data, strip_components=strip_components, max_file_size=10)
+
+
+def test_corrupt_tarball_is_a_high_finding():
+    web = FakeWeb()
+    web.publish("widget", {"1.0.0": CLEAN, "1.0.1": CLEAN})
+    url = "https://registry.npmjs.org/widget/-/widget-1.0.1.tgz"
+    web.routes[url] = b"not a tarball"
+    data = json.loads(web.routes["https://registry.npmjs.org/widget"])
+    data["versions"]["1.0.1"]["dist"]["integrity"] = integrity(b"not a tarball")
+    web.routes["https://registry.npmjs.org/widget"] = json.dumps(data).encode()
+    result = check_release("widget", "1.0.1", fetch=web)
+    assert [f.rule for f in result.findings] == ["unreadable-tarball"]
+
+
+API = "https://api.github.com/repos/acme/widget"
+
+
+def _fork_web(*, reachable: bool):
+    web = FakeWeb()
+    v2 = {**CLEAN, "index.js": CLEAN["index.js"] + "// faster\n"}
+    web.publish("widget", {"1.0.0": CLEAN, "1.0.1": v2}, git_heads={"1.0.1": "cafe"})
+    web.repo_archive("acme/widget", "cafe", v2)  # served even if only pushed to a fork
+    web.routes[f"{API}/commits/cafe"] = json.dumps({"sha": "cafe"}).encode()
+    web.routes[API] = json.dumps({"default_branch": "main"}).encode()
+    status = "behind" if reachable else "diverged"
+    web.routes[f"{API}/compare/main...cafe"] = json.dumps({"status": status}).encode()
+    web.routes[f"{API}/commits/cafe/branches-where-head"] = b"[]"
+    web.routes[f"{API}/tags?per_page=100"] = b"[]"
+    return web
+
+
+def test_maintainer_mode_rejects_a_git_head_outside_the_repo_history():
+    result = check_release("widget", "1.0.1", fetch=_fork_web(reachable=False), maintainer=True)
+    rules = {f.rule: f.severity for f in result.findings}
+    assert rules["release-commit-unreachable"] == Severity.HIGH
+    assert result.source.tree is None  # the fork's tree is not used as the reference
+    assert result.verdict == "suspicious"
+
+
+def test_maintainer_mode_accepts_a_git_head_on_the_default_branch():
+    result = check_release("widget", "1.0.1", fetch=_fork_web(reachable=True), maintainer=True)
+    assert result.source.tree.ref == "cafe"
+    assert result.verdict == "ok", result.findings
+
+
+def test_check_mode_does_not_call_the_github_api():
+    web = _fork_web(reachable=False)
+    check_release("widget", "1.0.1", fetch=web)
+    assert not any(u.startswith(API) for u in web.requested)

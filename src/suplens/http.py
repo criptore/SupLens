@@ -21,6 +21,10 @@ class HTTPError(RuntimeError):
         self.status = status
 
 
+class ResponseTooLarge(HTTPError):
+    """The response is bigger than the caller's limit."""
+
+
 def request(
     url: str,
     *,
@@ -40,7 +44,7 @@ def request(
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise HTTPError(url, None, str(exc)) from exc
     if len(data) > max_bytes:
-        raise HTTPError(url, None, f"response is larger than {max_bytes} bytes")
+        raise ResponseTooLarge(url, None, f"response is larger than {max_bytes} bytes")
     return data
 
 

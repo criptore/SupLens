@@ -4,7 +4,7 @@ import tarfile
 import pytest
 from helpers import make_tgz
 
-from suplens.archive import ArchiveError, read_tar_gz, subtree
+from suplens.archive import ArchiveError, ArchiveLimitError, read_tar_gz, subtree
 
 
 def test_strips_the_top_directory():
@@ -82,3 +82,21 @@ def test_subtree_normalises_the_directory():
     assert subtree(files, "packages//core/") == {"index.js": b"1"}
     assert subtree(files, ".") == files
     assert subtree(files, "./") == files
+
+
+def test_every_entry_counts_towards_the_limit():
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for i in range(20):
+            info = tarfile.TarInfo(f"package/d{i}")
+            info.type = tarfile.DIRTYPE
+            tar.addfile(info)
+    with pytest.raises(ArchiveLimitError):
+        read_tar_gz(buf.getvalue(), max_files=10)
+
+
+def test_size_limits_are_limit_errors():
+    with pytest.raises(ArchiveLimitError):
+        read_tar_gz(make_tgz({"a": b"0" * 100}), max_file_size=10)
+    with pytest.raises(ArchiveLimitError):
+        read_tar_gz(make_tgz({"a": b"0" * 60, "b": b"0" * 60}), max_total_size=100)

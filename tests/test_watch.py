@@ -169,3 +169,19 @@ def test_watch_opens_an_issue_for_an_untagged_worm_release():
     assert outcome.flagged and len(gh.created) == 1
     body = gh.created[0]["body"]
     assert "commit f00d" in body
+
+
+def test_watch_opens_an_issue_for_a_tampered_tarball():
+    web = _web()
+    url = "https://registry.npmjs.org/widget/-/widget-1.0.1.tgz"
+    web.routes[url] = web.routes[url] + b"x"
+    gh = FakeGitHub()
+    outcome = run_watch(
+        ["widget"],
+        since=SINCE,
+        tracker=IssueTracker("acme/widget", gh),
+        fetch=web,
+        log=lambda _: None,
+    )
+    assert outcome.flagged and not outcome.errors
+    assert "integrity" in gh.created[0]["body"]

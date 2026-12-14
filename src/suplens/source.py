@@ -125,6 +125,9 @@ class SourceLookup:
     repo: GitHubRepo | None
     tried: list[str]
     git_head_missing: bool  # the release names a commit that the repository doesn't have
+    # The commit exists, but on no branch or tag of the repository: GitHub serves commits pushed
+    # to any fork through the parent, so an attacker can make up a matching gitHead that way.
+    git_head_unreachable: bool = False
 
 
 def find_source(
@@ -134,6 +137,7 @@ def find_source(
     ref_override: str | None = None,
     fetch: Fetch = http.get,
     github_token: str | None = None,
+    verify_git_head: bool = False,
 ) -> SourceLookup:
     """Locate the source tree of ``release``: its ``gitHead`` commit, else a matching tag.
 
@@ -159,8 +163,17 @@ def find_source(
 
     tried: list[str] = []
     git_head_missing = False
+    git_head_unreachable = False
     for ref, kind in attempts:
         tried.append(ref)
+        if kind == "gitHead" and verify_git_head:
+            reachable = commit_reachable(repo, ref, fetch)
+            if reachable is None:
+                git_head_missing = True
+                continue
+            if not reachable:
+                git_head_unreachable = True
+                continue  # don't trust that tree; fall back to tags
         files = _download(repo, ref, fetch, api=bool(github_token))
         if files is None:
             if kind == "user":
@@ -173,5 +186,53 @@ def find_source(
             files = subtree(files, release.repository_directory)
         else:
             files = subtree(files, package_directory(files, release.name))
-        return SourceLookup(SourceTree(repo, ref, kind, files), repo, tried, git_head_missing)
-    return SourceLookup(None, repo, tried, git_head_missing)
+        return SourceLookup(
+            SourceTree(repo, ref, kind, files), repo, tried, git_head_missing, git_head_unreachable
+        )
+    return SourceLookup(None, repo, tried, git_head_missing, git_head_unreachable)
+
+
+def _api_json(url: str, fetch: Fetch) -> object | None:
+    """GET a GitHub API URL; ``None`` on 404/422, :class:`SourceError` on other failures."""
+    try:
+        raw = fetch(url)
+    except http.HTTPError as exc:
+        if exc.status in (404, 422):
+            return None
+        raise SourceError(str(exc)) from exc
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SourceError(f"invalid JSON from {url}") from exc
+
+
+def commit_reachable(repo: GitHubRepo, sha: str, fetch: Fetch) -> bool | None:
+    """Is ``sha`` part of the repository's own history?
+
+    ``None``: the commit doesn't exist at all. ``True``: it is in the default branch's history,
+    is the head of a branch, or is what a tag points to. ``False``: it exists but only outside
+    those, typically a commit pushed to a fork. Releases cut from a non-default branch that
+    has moved on since read as ``False``; tag them.
+    """
+    base = f"{GITHUB_API}/repos/{repo.owner}/{repo.repo}"
+    quoted = urllib.parse.quote(sha, safe="")
+    commit = _api_json(f"{base}/commits/{quoted}", fetch)
+    if not isinstance(commit, dict):
+        return None
+    full_sha = commit.get("sha", sha)
+    info = _api_json(base, fetch)
+    default = info.get("default_branch") if isinstance(info, dict) else None
+    if default:
+        branch = urllib.parse.quote(default, safe="")
+        cmp = _api_json(f"{base}/compare/{branch}...{full_sha}", fetch)
+        if isinstance(cmp, dict) and cmp.get("status") in ("behind", "identical"):
+            return True
+    heads = _api_json(f"{base}/commits/{full_sha}/branches-where-head", fetch)
+    if isinstance(heads, list) and heads:
+        return True
+    tags = _api_json(f"{base}/tags?per_page=100", fetch)
+    if isinstance(tags, list):
+        for tag in tags:
+            if isinstance(tag, dict) and (tag.get("commit") or {}).get("sha") == full_sha:
+                return True
+    return False

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from suplens import http, npm
-from suplens.archive import ArchiveError
+from suplens.archive import ArchiveError, ArchiveLimitError
 from suplens.compare import compare_releases, compare_with_source
 from suplens.findings import Finding, Severity, verdict
 from suplens.source import SourceError, SourceLookup, find_source
@@ -70,7 +70,11 @@ def check_release(
     findings are raised to HIGH.
     """
     release = npm.get_release(name, version, fetch=fetch)
-    files = npm.download_files(release, fetch=fetch)
+    try:
+        files = npm.download_files(release, fetch=fetch)
+    except (npm.IntegrityError, ArchiveError, http.ResponseTooLarge) as exc:
+        # The release itself is the problem: say so loudly instead of failing the run.
+        return CheckResult(release=release, source=None, findings=[_tarball_finding(exc)])
     findings: list[Finding] = []
     errors: list[str] = []
 
@@ -111,6 +115,7 @@ def check_release(
                 ref_override=ref,
                 fetch=fetch,
                 github_token=github_token,
+                verify_git_head=maintainer,
             )
         except (SourceError, ArchiveError, http.HTTPError) as exc:
             # Not the same as "no matching tag": the comparison didn't happen at all, so the
@@ -125,6 +130,21 @@ def check_release(
         findings=findings,
         previous_version=old_version,
         errors=errors,
+    )
+
+
+def _tarball_finding(exc: Exception) -> Finding:
+    if isinstance(exc, npm.IntegrityError):
+        rule, what = "integrity-mismatch", "doesn't match the hash the registry published"
+    elif isinstance(exc, (ArchiveLimitError, http.ResponseTooLarge)):
+        rule, what = "oversized-tarball", "is larger than any normal package (padding or a bomb)"
+    else:
+        rule, what = "unreadable-tarball", "is not a valid gzip tarball"
+    return Finding(
+        rule=rule,
+        severity=Severity.HIGH,
+        message=f"the published tarball {what}; it was not analysed further",
+        evidence=[str(exc)],
     )
 
 
@@ -148,6 +168,16 @@ def _source_findings(
                 Severity.HIGH if maintainer else Severity.MEDIUM,
                 f"the release says it was built from commit {release.git_head}, "
                 f"which {lookup.repo} doesn't have (unpushed, force-pushed, or not built from it)",
+                evidence=[str(release.git_head)],
+            )
+        )
+    if lookup.git_head_unreachable:
+        findings.append(
+            Finding(
+                "release-commit-unreachable",
+                Severity.HIGH,
+                f"the release was built from commit {release.git_head}, which is on no branch "
+                f"or tag of {lookup.repo} (a commit pushed to a fork looks like this)",
                 evidence=[str(release.git_head)],
             )
         )

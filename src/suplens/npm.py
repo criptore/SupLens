@@ -23,6 +23,10 @@ class NpmError(RuntimeError):
     """The registry doesn't know this package or version, or returned something unusable."""
 
 
+class IntegrityError(NpmError):
+    """The downloaded tarball doesn't match the hash the registry published."""
+
+
 @dataclass(frozen=True)
 class Release:
     """One published version of a package, as the registry describes it."""
@@ -146,11 +150,11 @@ def verify_integrity(data: bytes, integrity: str | None, shasum: str | None) -> 
             if algo in ("sha512", "sha384", "sha256"):
                 actual = base64.b64encode(hashlib.new(algo, data).digest()).decode()
                 if actual != expected:
-                    raise NpmError(f"tarball {algo} does not match the registry's integrity")
+                    raise IntegrityError(f"tarball {algo} does not match the registry's integrity")
                 return
     if shasum:
         if hashlib.sha1(data).hexdigest() != shasum.lower():  # noqa: S324 (npm's legacy hash)
-            raise NpmError("tarball sha1 does not match the registry's shasum")
+            raise IntegrityError("tarball sha1 does not match the registry's shasum")
         return
     raise NpmError("registry gave no integrity hash for this tarball")
 
