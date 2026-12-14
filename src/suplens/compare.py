@@ -10,6 +10,7 @@ import json
 import posixpath
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 
 from suplens.findings import Finding, Severity
 from suplens.rules import (
@@ -59,8 +60,11 @@ def _deps(pkg: dict) -> dict[str, str]:
     return deps
 
 
+# Specs that don't install the named package from the registry: URLs, git, local paths, and
+# npm: aliases (which install a *different* package under this name).
 _REMOTE_SPEC_RE = re.compile(
-    r"^(?:https?:|git(?:\+\w+)?:|github:|gitlab:|bitbucket:|file:|[\w-]+/[\w.-]+(?:#|$))"
+    r"^(?:https?:|git(?:\+\w+)?:|github:|gitlab:|bitbucket:|file:|link:|npm:"
+    r"|[\w-]+/[\w.-]+(?:#|$))"
 )
 
 
@@ -95,7 +99,7 @@ def _remote_switch_findings(
                 Finding(
                     rule="remote-dependency",
                     severity=Severity.MEDIUM,
-                    message=f"dependency {name} now comes from outside the registry ({origin})",
+                    message=f"dependency {name} is no longer a plain registry version ({origin})",
                     path="package.json",
                     evidence=[f"{name}: {old_spec} -> {new_spec}"],
                 )
@@ -114,7 +118,7 @@ def _dependency_findings(new: dict, old: dict, *, origin: str) -> list[Finding]:
                 Finding(
                     rule="remote-dependency",
                     severity=Severity.MEDIUM,
-                    message=f"new dependency {name} comes from outside the registry ({origin})",
+                    message=f"new dependency {name} isn't a plain registry version ({origin})",
                     path="package.json",
                     evidence=[f"{name}: {spec}"],
                 )
@@ -148,6 +152,8 @@ def compare_releases(new: FileMap, old: FileMap, *, old_version: str) -> list[Fi
         before = old.get(path)
         if before == data:
             continue
+        if (gyp := _native_build_finding(path, origin, data, before)) is not None:
+            findings.append(gyp)
         if before is None:
             if (risky := risky_path_finding(path, origin=origin)) is not None:
                 findings.append(risky)
@@ -192,9 +198,39 @@ def _is_expected_build_output(path: str, source: FileMap) -> bool:
     return False
 
 
+_BUILD_SCRIPT_RE = re.compile(
+    r"^(?:prepare|prepack|prepublish|prepublishOnly|(?:pre)?(?:build|bundle|dist|compile|transpile))"
+    r"(?:$|[:._-])"
+)
+
+
 def _has_build_step(pkg: dict) -> bool:
-    scripts = _scripts(pkg)
-    return any(s in scripts for s in ("build", "prepare", "prepack", "prepublishOnly", "compile"))
+    return any(_BUILD_SCRIPT_RE.match(name) for name in _scripts(pkg))
+
+
+_GYP_COMMAND_RE = re.compile(rb"<!@?\(")
+
+
+def _native_build_finding(
+    path: str, origin: str, data: bytes, before: bytes | None
+) -> Finding | None:
+    """npm runs ``node-gyp rebuild`` for any package with a binding.gyp, and gyp runs the
+    commands inside ``<!(...)`` expansions, so binding.gyp is an install hook in disguise.
+
+    New, or gaining command expansions: high. Otherwise edited: medium, since native packages
+    do maintain it."""
+    if posixpath.basename(path) != "binding.gyp":
+        return None
+    if before is None or len(_GYP_COMMAND_RE.findall(data)) > len(_GYP_COMMAND_RE.findall(before)):
+        severity = Severity.HIGH
+    else:
+        severity = Severity.MEDIUM
+    return Finding(
+        rule="native-build-script",
+        severity=severity,
+        message=f"{path} runs at install time through node-gyp ({origin})",
+        path=path,
+    )
 
 
 def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[Finding]:
@@ -222,7 +258,9 @@ def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[
     builds = _has_build_step(repo_pkg) or any(p.endswith((".ts", ".tsx")) for p in source)
 
     entries = entry_points(package)
-    unexplained, generated, modified = [], 0, []
+    unexplained: list[str] = []  # code the repository doesn't account for
+    unbuilt: list[str] = []  # looks like build output, but no build script was recognised
+    generated, modified = 0, []
     for path in sorted(package):
         if path == "package.json" or _DOC_RE.match(posixpath.basename(path)):
             continue
@@ -231,6 +269,11 @@ def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[
         if in_repo is not None and in_repo.replace(b"\r\n", b"\n") == data.replace(b"\r\n", b"\n"):
             continue
         code = is_code(path, data, entries)
+        if (gyp := _native_build_finding(path, origin, data, None)) is not None:
+            # Absent from, or different from, the repository: always high.
+            if in_repo is not None:
+                gyp = replace(gyp, message=f"{path} runs at install time and differs from {ref}")
+            findings.append(gyp)
         if in_repo is None:
             if (risky := risky_path_finding(path, origin=origin)) is not None:
                 findings.append(risky)
@@ -243,7 +286,10 @@ def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[
                     Finding("binary", Severity.MEDIUM, f"{path} is a binary file ({origin})", path)
                 )
             elif code:
-                unexplained.append(path)
+                if _is_expected_build_output(path, source):
+                    unbuilt.append(path)
+                else:
+                    unexplained.append(path)
                 findings += new_content_findings(path, data, None, origin=origin, entries=entries)
             continue
         # The file is in the repository and the published copy differs: never excused as
@@ -278,6 +324,18 @@ def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[
                     )
                 ),
                 evidence=unexplained[:10],
+            )
+        )
+    if unbuilt:
+        findings.append(
+            Finding(
+                rule="file-not-in-repo",
+                severity=Severity.MEDIUM,
+                message=(
+                    f"{len(unbuilt)} file(s) look like build output but the repository has no "
+                    "recognised build script"
+                ),
+                evidence=unbuilt[:10],
             )
         )
     if modified:

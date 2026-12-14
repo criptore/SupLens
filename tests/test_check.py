@@ -155,14 +155,15 @@ def test_maintainer_mode_raises_untraceable_releases():
     assert plain["release-commit-missing"] == Severity.MEDIUM
     assert plain["no-source-ref"] == Severity.LOW
     assert strict["release-commit-missing"] == Severity.HIGH
-    assert strict["no-source-ref"] == Severity.MEDIUM
+    assert strict["no-source-ref"] == Severity.HIGH
 
 
-def test_maintainer_mode_untagged_release_is_review():
+def test_maintainer_mode_untraceable_release_is_suspicious():
+    # A clean-looking tarball republished from a stolen token: no gitHead, no tag.
     web = FakeWeb()
     web.publish("widget", {"1.0.0": CLEAN, "1.0.1": CLEAN})
-    result = check_release("widget", "1.0.1", fetch=web, maintainer=True)
-    assert result.verdict == "review"
+    assert check_release("widget", "1.0.1", fetch=web, maintainer=True).verdict == "suspicious"
+    assert check_release("widget", "1.0.1", fetch=web).verdict == "ok"
 
 
 def test_tarball_anomalies_are_findings():
