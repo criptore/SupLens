@@ -18,6 +18,11 @@ on:
     - cron: "17 * * * *" # every hour
   workflow_dispatch:
 
+# One run at a time, scheduled or manual: overlapping runs could open the same issue twice.
+concurrency:
+  group: suplens
+  cancel-in-progress: false
+
 permissions:
   contents: read
   issues: write
@@ -42,7 +47,7 @@ That's it: no account, no server, and nothing leaves GitHub except requests to t
 | --- | --- | --- |
 | `packages` | name in `package.json` | Space-separated npm packages to watch (useful for monorepos). |
 | `manifest` | `package.json` | Where to read the package name from. |
-| `since-hours` | `25` | How far back to look. Keep it longer than the schedule; an issue is only opened once per release. |
+| `since-hours` | `25` | How far back to look. Keep it longer than the schedule; an issue is only opened once per release (see below). |
 | `fail-on` | `suspicious` | `review` also raises an alarm for medium findings. |
 | `create-issues` | `true` | Set to `false` to only fail the run and write the job summary. |
 | `github-token` | `github.token` | Reads your source (private repositories work) and opens issues. |
@@ -55,6 +60,12 @@ That's it: no account, no server, and nothing leaves GitHub except requests to t
 - **Tag your releases** (`v1.2.3`, `1.2.3` or `name@1.2.3`) or publish from a clean Git checkout
   so npm records the commit. That is how SupLens matches a release to your code; a release with
   neither gets fewer checks.
+- **One issue per release** is based on the issue title, read at the start of each run. Keep
+  the `concurrency` group above: two runs at the same time could both open an issue. If you run
+  `suplens watch` from somewhere else too (another workflow, a cron job), give it the same group
+  or expect the occasional duplicate.
+- **Incomplete checks don't pass silently.** If GitHub or npm can't be reached, the run fails and
+  the job summary says which part didn't run, even when everything else looked fine.
 - **False alarm?** Close the issue, and please
   [tell us](https://github.com/criptore/SupLens/issues/new?template=false_alarm.md) so the rules
   get better.

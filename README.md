@@ -44,6 +44,7 @@ on:
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
+concurrency: suplens # one run at a time, so overlapping runs can't open the same issue twice
 permissions:
   contents: read
   issues: write
