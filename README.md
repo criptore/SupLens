@@ -89,7 +89,7 @@ Exit codes: `0` ok, `1` flagged (`--fail-on review` to be stricter), `2` usage e
 
 | Check | Examples of what gets flagged |
 | --- | --- |
-| Release vs. previous release | new `preinstall`/`postinstall` hooks, new binaries, new workflow or AI agent config files, dependencies from git URLs, new code that reads `~/.npmrc` or SSH keys, dumps `process.env`, calls webhook or tunnel services, spawns processes, or is obfuscated |
+| Release vs. previous release | new `preinstall`/`postinstall` hooks, new binaries, new workflow or coding agent config files, dependencies from git URLs, new code that reads `~/.npmrc` or SSH keys, dumps `process.env`, calls webhook or tunnel services, spawns processes, or is obfuscated |
 | Release vs. repository | the commit npm recorded (`gitHead`) doesn't exist, no matching tag, install hooks or dependencies that aren't in the repo's `package.json`, code files that aren't in the repo |
 
 Only patterns that are **new** compared with the baseline count, so a library that has always used

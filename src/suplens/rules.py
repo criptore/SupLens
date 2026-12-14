@@ -272,7 +272,7 @@ def new_content_findings(path: str, new: bytes, old: bytes | None, *, origin: st
 
 RISKY_PATHS = (
     (re.compile(r"(^|/)\.github/workflows/[^/]+\.ya?ml$"), "a GitHub Actions workflow"),
-    (re.compile(r"(^|/)\.(?:claude|cursor|windsurf|gemini)/"), "AI agent configuration"),
+    (re.compile(r"(^|/)\.(?:claude|cursor|windsurf|gemini)/"), "coding agent configuration"),
     (
         re.compile(r"(^|/)\.mcp\.json$|(^|/)\.vscode/(?:tasks|settings)\.json$"),
         "editor or agent config",
