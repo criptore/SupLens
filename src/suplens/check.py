@@ -67,7 +67,7 @@ def check_release(
 
     ``maintainer`` is for people checking their *own* package (``suplens watch``): there a
     release with no matching commit or tag in the repository is itself the alarm, so those
-    findings are raised to HIGH and MEDIUM.
+    findings are raised to HIGH.
     """
     release = npm.get_release(name, version, fetch=fetch)
     files = npm.download_files(release, fetch=fetch)
@@ -155,7 +155,9 @@ def _source_findings(
         findings.append(
             Finding(
                 "no-source-ref",
-                Severity.MEDIUM if maintainer else Severity.LOW,
+                # For your own package, a release that matches no commit and no tag of your
+                # repository is exactly what a stolen token looks like.
+                Severity.HIGH if maintainer else Severity.LOW,
                 f"no commit or tag for {release.version} found in {lookup.repo}",
                 evidence=lookup.tried,
             )
