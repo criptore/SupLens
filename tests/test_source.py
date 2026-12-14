@@ -2,7 +2,7 @@ import pytest
 from helpers import FakeWeb
 
 from suplens.npm import Release
-from suplens.source import GitHubRepo, candidate_tags, find_source, parse_github_url
+from suplens.source import GitHubRepo, SourceError, candidate_tags, find_source, parse_github_url
 
 
 @pytest.mark.parametrize(
@@ -76,3 +76,17 @@ def test_monorepo_directory():
 def test_no_repository():
     lookup = find_source(_release(repository_url=None), fetch=FakeWeb())
     assert lookup.repo is None and lookup.tree is None
+
+
+def test_missing_explicit_ref_is_an_error():
+    web = FakeWeb()
+    web.repo_archive("acme/widget", "v1.0.0", {"index.js": "y"})
+    with pytest.raises(SourceError):
+        find_source(_release(), ref_override="v1.0.O", fetch=web)
+
+
+def test_monorepo_directory_with_dot_prefix():
+    web = FakeWeb()
+    web.repo_archive("acme/widget", "v1.0.0", {"packages/core/index.js": "x"})
+    lookup = find_source(_release(repository_directory="./packages/core"), fetch=web)
+    assert lookup.tree.files == {"index.js": b"x"}

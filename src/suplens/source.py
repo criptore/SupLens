@@ -137,6 +137,9 @@ def find_source(
         tried.append(ref)
         files = _download(repo, ref, fetch, api=bool(github_token))
         if files is None:
+            if kind == "user":
+                # A ref the user asked for must exist: a typo must not pass as "no tag found".
+                raise SourceError(f"{ref!r} not found in {repo}")
             if kind == "gitHead":
                 git_head_missing = True
             continue
