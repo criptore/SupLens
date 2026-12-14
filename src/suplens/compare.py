@@ -81,6 +81,26 @@ def _install_hook_findings(new: dict, old: dict, *, origin: str) -> list[Finding
     return findings
 
 
+def _remote_switch_findings(
+    new_deps: dict[str, str], old_deps: dict[str, str], *, origin: str
+) -> list[Finding]:
+    """Existing dependencies that now come from a git URL, tarball URL or local path."""
+    findings = []
+    for name in sorted(set(new_deps) & set(old_deps)):
+        new_spec, old_spec = new_deps[name], old_deps[name]
+        if _REMOTE_SPEC_RE.match(new_spec) and new_spec != old_spec:
+            findings.append(
+                Finding(
+                    rule="remote-dependency",
+                    severity=Severity.MEDIUM,
+                    message=f"dependency {name} now comes from outside the registry ({origin})",
+                    path="package.json",
+                    evidence=[f"{name}: {old_spec} -> {new_spec}"],
+                )
+            )
+    return findings
+
+
 def _dependency_findings(new: dict, old: dict, *, origin: str) -> list[Finding]:
     findings = []
     new_deps, old_deps = _deps(new), _deps(old)
@@ -97,6 +117,7 @@ def _dependency_findings(new: dict, old: dict, *, origin: str) -> list[Finding]:
                     evidence=[f"{name}: {spec}"],
                 )
             )
+    findings += _remote_switch_findings(new_deps, old_deps, origin=origin)
     if added:
         findings.append(
             Finding(
@@ -168,6 +189,9 @@ def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[
     pkg, repo_pkg = _package_json(package), _package_json(source)
     if "package.json" in source:
         findings += _install_hook_findings(pkg, repo_pkg, origin=f"not in the repository at {ref}")
+        findings += _remote_switch_findings(
+            _deps(pkg), _deps(repo_pkg), origin=f"repository has another spec at {ref}"
+        )
         extra = sorted(set(_deps(pkg)) - set(_deps(repo_pkg)))
         if extra:
             findings.append(

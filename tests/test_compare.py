@@ -69,3 +69,20 @@ def test_install_script_not_in_repo():
     source = {"package.json": package_json().encode()}
     found = _by_rule(compare_with_source(package, source, ref="v1.0.0"))
     assert found["install-script"].severity == Severity.HIGH
+
+
+def test_existing_dependency_switched_to_git():
+    old = {"package.json": package_json(dependencies={"a": "^1"}).encode()}
+    new = {"package.json": package_json(dependencies={"a": "github:evil/a"}).encode()}
+    found = _by_rule(compare_releases(new, old, old_version="1.0.0"))
+    assert found["remote-dependency"].evidence == ["a: ^1 -> github:evil/a"]
+    assert verdict(list(found.values())) == "review"
+
+
+def test_dependency_spec_differs_from_repo():
+    package = {
+        "package.json": package_json(dependencies={"a": "git+https://x.test/a.git"}).encode()
+    }
+    source = {"package.json": package_json(dependencies={"a": "^1"}).encode()}
+    found = _by_rule(compare_with_source(package, source, ref="v1.0.0"))
+    assert found["remote-dependency"].severity == Severity.MEDIUM
