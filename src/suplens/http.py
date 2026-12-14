@@ -16,21 +16,34 @@ class HTTPError(RuntimeError):
     """A request failed. ``status`` is the HTTP status, or ``None`` for network errors."""
 
     def __init__(self, url: str, status: int | None, reason: str) -> None:
-        super().__init__(f"GET {url} failed: {status or ''} {reason}".replace("  ", " "))
+        super().__init__(f"{url} failed: {status or ''} {reason}".replace("  ", " "))
         self.url = url
         self.status = status
 
 
-def get(url: str, *, accept: str = "*/*", max_bytes: int = MAX_DOWNLOAD) -> bytes:
-    """Download ``url`` and return the body. Raises :class:`HTTPError`."""
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
+def request(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    max_bytes: int = MAX_DOWNLOAD,
+) -> bytes:
+    """Send a request and return the response body. Raises :class:`HTTPError`."""
+    all_headers = {"User-Agent": USER_AGENT, "Accept": "*/*", **(headers or {})}
+    req = urllib.request.Request(url, data=body, headers=all_headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310
-            body = response.read(max_bytes + 1)
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as response:  # noqa: S310
+            data = response.read(max_bytes + 1)
     except urllib.error.HTTPError as exc:
         raise HTTPError(url, exc.code, str(exc.reason)) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise HTTPError(url, None, str(exc)) from exc
-    if len(body) > max_bytes:
+    if len(data) > max_bytes:
         raise HTTPError(url, None, f"response is larger than {max_bytes} bytes")
-    return body
+    return data
+
+
+def get(url: str) -> bytes:
+    """Download ``url`` anonymously."""
+    return request(url)

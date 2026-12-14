@@ -50,6 +50,7 @@ def check_release(
     ref: str | None = None,
     compare_source: bool = True,
     fetch: npm.Fetch = http.get,
+    github_token: str | None = None,
 ) -> CheckResult:
     release = npm.get_release(name, version, fetch=fetch)
     files = npm.download_files(release, fetch=fetch)
@@ -68,7 +69,13 @@ def check_release(
     lookup: SourceLookup | None = None
     if compare_source:
         try:
-            lookup = find_source(release, repo_override=repo, ref_override=ref, fetch=fetch)
+            lookup = find_source(
+                release,
+                repo_override=repo,
+                ref_override=ref,
+                fetch=fetch,
+                github_token=github_token,
+            )
         except SourceError as exc:
             findings.append(
                 Finding("source-unavailable", Severity.LOW, f"could not download the source: {exc}")

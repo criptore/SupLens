@@ -11,6 +11,7 @@ from suplens.archive import read_tar_gz, subtree
 from suplens.npm import Fetch, Release
 
 CODELOAD = "https://codeload.github.com"
+GITHUB_API = "https://api.github.com"
 
 _GITHUB_RE = re.compile(
     r"""^(?:git\+)?(?:https?|git|ssh)://(?:[^@/]+@)?github\.com[/:]
@@ -63,13 +64,28 @@ def candidate_tags(name: str, version: str) -> list[str]:
     return list(dict.fromkeys(tags))
 
 
-def _archive_url(repo: GitHubRepo, ref: str) -> str:
-    return f"{CODELOAD}/{repo.owner}/{repo.repo}/tar.gz/{urllib.parse.quote(ref, safe='')}"
+def _archive_url(repo: GitHubRepo, ref: str, *, api: bool = False) -> str:
+    quoted = urllib.parse.quote(ref, safe="")
+    if api:
+        return f"{GITHUB_API}/repos/{repo.owner}/{repo.repo}/tarball/{quoted}"
+    return f"{CODELOAD}/{repo.owner}/{repo.repo}/tar.gz/{quoted}"
 
 
-def _download(repo: GitHubRepo, ref: str, fetch: Fetch) -> dict[str, bytes] | None:
+def authenticated_fetch(token: str) -> Fetch:
+    """A fetch that can read private repositories through the GitHub API."""
+
+    def fetch(url: str) -> bytes:
+        headers = {"Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"}
+        return http.request(url, headers=headers)
+
+    return fetch
+
+
+def _download(
+    repo: GitHubRepo, ref: str, fetch: Fetch, *, api: bool = False
+) -> dict[str, bytes] | None:
     try:
-        data = fetch(_archive_url(repo, ref))
+        data = fetch(_archive_url(repo, ref, api=api))
     except http.HTTPError as exc:
         if exc.status == 404:
             return None
@@ -91,8 +107,15 @@ def find_source(
     repo_override: str | None = None,
     ref_override: str | None = None,
     fetch: Fetch = http.get,
+    github_token: str | None = None,
 ) -> SourceLookup:
-    """Locate the source tree of ``release``: its ``gitHead`` commit, else a matching tag."""
+    """Locate the source tree of ``release``: its ``gitHead`` commit, else a matching tag.
+
+    With ``github_token``, archives come from the GitHub API, which also works for private
+    repositories.
+    """
+    if github_token:
+        fetch = authenticated_fetch(github_token)
     repo = parse_github_url(repo_override) if repo_override else None
     if repo_override and repo is None:
         raise SourceError(f"not a GitHub repository: {repo_override!r}")
@@ -112,7 +135,7 @@ def find_source(
     git_head_missing = False
     for ref, kind in attempts:
         tried.append(ref)
-        files = _download(repo, ref, fetch)
+        files = _download(repo, ref, fetch, api=bool(github_token))
         if files is None:
             if kind == "gitHead":
                 git_head_missing = True
