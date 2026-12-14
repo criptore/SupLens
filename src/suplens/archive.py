@@ -25,6 +25,10 @@ class ArchiveError(ValueError):
     """The archive is malformed, unsafe or too large."""
 
 
+class ArchiveLimitError(ArchiveError):
+    """The archive has too many entries or unpacks to too much data."""
+
+
 class Files(dict[str, bytes]):
     """``{relative_path: content}``, plus the entries that were dropped or overwritten.
 
@@ -73,7 +77,15 @@ def read_tar_gz(
     total = 0
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-            for member in tar:
+            entries = 0
+            while (member := tar.next()) is not None:
+                # tarfile remembers every member it reads: forget them as we go, and count
+                # every entry (directories, headers, links), not only files, so a tarball of
+                # empty entries can't exhaust memory.
+                tar.members = []
+                entries += 1
+                if entries > max_files:
+                    raise ArchiveLimitError(f"archive has more than {max_files} entries")
                 if member.isdir():
                     continue
                 if member.type in (tarfile.XHDTYPE, tarfile.XGLTYPE):
@@ -94,12 +106,10 @@ def read_tar_gz(
                     continue
                 path = "/".join(parts[strip_components:])
                 if member.size > max_file_size:
-                    raise ArchiveError(f"{path} is too large ({member.size} bytes)")
+                    raise ArchiveLimitError(f"{path} is too large ({member.size} bytes)")
                 total += member.size
                 if total > max_total_size:
-                    raise ArchiveError("archive unpacks to more than the size limit")
-                if len(files) >= max_files:
-                    raise ArchiveError(f"archive has more than {max_files} files")
+                    raise ArchiveLimitError("archive unpacks to more than the size limit")
                 extracted = tar.extractfile(member)
                 if extracted is None:
                     continue
