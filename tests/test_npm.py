@@ -82,3 +82,16 @@ def test_get_release_unknown():
 
 def test_make_tgz_roundtrip_sanity():
     assert make_tgz({"a": "b"})[:2] == b"\x1f\x8b"
+
+
+def test_missing_latest_tag_is_an_npm_error():
+    web = FakeWeb()
+    web.publish("widget", {"1.0.0": {"index.js": "a"}})
+    import json
+
+    url = "https://registry.npmjs.org/widget"
+    data = json.loads(web.routes[url])
+    data["dist-tags"] = {}
+    web.routes[url] = json.dumps(data).encode()
+    with pytest.raises(NpmError):
+        get_release("widget", "latest", fetch=web)

@@ -61,11 +61,30 @@ def check_release(
     compare_source: bool = True,
     fetch: npm.Fetch = http.get,
     github_token: str | None = None,
+    maintainer: bool = False,
 ) -> CheckResult:
+    """Check one release.
+
+    ``maintainer`` is for people checking their *own* package (``suplens watch``): there a
+    release with no matching commit or tag in the repository is itself the alarm, so those
+    findings are raised to HIGH and MEDIUM.
+    """
     release = npm.get_release(name, version, fetch=fetch)
     files = npm.download_files(release, fetch=fetch)
     findings: list[Finding] = []
     errors: list[str] = []
+
+    anomalies = getattr(files, "anomalies", [])
+    if anomalies:
+        findings.append(
+            Finding(
+                "tarball-anomaly",
+                Severity.MEDIUM,
+                "the tarball has entries npm pack never produces (links, absolute or unsafe "
+                "paths, duplicates)",
+                evidence=anomalies[:10],
+            )
+        )
 
     old_version = previous or release.previous_version
     if old_version:
@@ -98,7 +117,7 @@ def check_release(
             # result must not read as a clean bill of health.
             errors.append(f"could not compare with the source repository: {exc}")
         else:
-            findings += _source_findings(release, lookup, files)
+            findings += _source_findings(release, lookup, files, maintainer=maintainer)
 
     return CheckResult(
         release=release,
@@ -110,7 +129,7 @@ def check_release(
 
 
 def _source_findings(
-    release: npm.Release, lookup: SourceLookup, files: dict[str, bytes]
+    release: npm.Release, lookup: SourceLookup, files: dict[str, bytes], *, maintainer: bool
 ) -> list[Finding]:
     findings: list[Finding] = []
     if lookup.repo is None:
@@ -126,7 +145,7 @@ def _source_findings(
         findings.append(
             Finding(
                 "release-commit-missing",
-                Severity.MEDIUM,
+                Severity.HIGH if maintainer else Severity.MEDIUM,
                 f"the release says it was built from commit {release.git_head}, "
                 f"which {lookup.repo} doesn't have (unpushed, force-pushed, or not built from it)",
                 evidence=[str(release.git_head)],
@@ -136,7 +155,7 @@ def _source_findings(
         findings.append(
             Finding(
                 "no-source-ref",
-                Severity.LOW,
+                Severity.MEDIUM if maintainer else Severity.LOW,
                 f"no commit or tag for {release.version} found in {lookup.repo}",
                 evidence=lookup.tried,
             )

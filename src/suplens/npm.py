@@ -111,8 +111,12 @@ def get_release(
     name: str, version: str, *, fetch: Fetch = http.get, registry: str = REGISTRY
 ) -> Release:
     packument = fetch_packument(name, fetch=fetch, registry=registry)
-    if version == "latest" or version in (packument.get("dist-tags") or {}):
-        version = packument["dist-tags"][version]
+    tags = packument.get("dist-tags")
+    tags = tags if isinstance(tags, dict) else {}
+    if version in tags:
+        version = tags[version]
+    elif version == "latest":
+        raise NpmError(f"{name} has no 'latest' dist-tag")
     meta = (packument.get("versions") or {}).get(version)
     if meta is None:
         raise NpmError(f"{name}@{version} is not published on the npm registry")
