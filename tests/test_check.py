@@ -4,6 +4,7 @@ import io
 import json
 import tarfile
 
+import pytest
 from helpers import FakeWeb, integrity, package_json
 
 from suplens import http, report
@@ -238,7 +239,6 @@ def _fork_web(*, reachable: bool):
     status = "behind" if reachable else "diverged"
     web.routes[f"{API}/compare/main...cafe"] = json.dumps({"status": status}).encode()
     web.routes[f"{API}/commits/cafe/branches-where-head"] = b"[]"
-    web.routes[f"{API}/tags?per_page=100"] = b"[]"
     return web
 
 
@@ -289,3 +289,33 @@ def test_hidden_entries_make_the_release_suspicious():
     # What npm installs (the second index.js) is what gets analysed, and the trick is flagged.
     assert {"tarball-hidden-entries", "credential-files", "exfiltration-shape"} <= rules
     assert result.verdict == "suspicious"
+
+
+@pytest.mark.parametrize("annotated", [False, True])
+def test_maintainer_mode_accepts_a_tagged_backport(annotated):
+    # The 1.x maintenance branch moved on and the repo has hundreds of tags, but v1.0.1
+    # itself points at the release commit.
+    web = _fork_web(reachable=False)
+    if annotated:
+        web.routes[f"{API}/git/ref/tags/v1.0.1"] = json.dumps(
+            {"object": {"type": "tag", "sha": "t1"}}
+        ).encode()
+        web.routes[f"{API}/git/tags/t1"] = json.dumps(
+            {"object": {"type": "commit", "sha": "cafe"}}
+        ).encode()
+    else:
+        web.routes[f"{API}/git/ref/tags/v1.0.1"] = json.dumps(
+            {"object": {"type": "commit", "sha": "cafe"}}
+        ).encode()
+    result = check_release("widget", "1.0.1", fetch=web, maintainer=True)
+    assert "release-commit-unreachable" not in {f.rule for f in result.findings}
+    assert result.source.tree.ref == "cafe"
+
+
+def test_a_tag_pointing_elsewhere_does_not_vouch_for_the_commit():
+    web = _fork_web(reachable=False)
+    web.routes[f"{API}/git/ref/tags/v1.0.1"] = json.dumps(
+        {"object": {"type": "commit", "sha": "0ther"}}
+    ).encode()
+    result = check_release("widget", "1.0.1", fetch=web, maintainer=True)
+    assert "release-commit-unreachable" in {f.rule for f in result.findings}

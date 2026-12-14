@@ -167,7 +167,9 @@ def find_source(
     for ref, kind in attempts:
         tried.append(ref)
         if kind == "gitHead" and verify_git_head:
-            reachable = commit_reachable(repo, ref, fetch)
+            reachable = commit_reachable(
+                repo, ref, fetch, tags=candidate_tags(release.name, release.version)
+            )
             if reachable is None:
                 git_head_missing = True
                 continue
@@ -206,13 +208,31 @@ def _api_json(url: str, fetch: Fetch) -> object | None:
         raise SourceError(f"invalid JSON from {url}") from exc
 
 
-def commit_reachable(repo: GitHubRepo, sha: str, fetch: Fetch) -> bool | None:
+def _tag_commit(base: str, tag: str, fetch: Fetch) -> str | None:
+    """The commit a tag points to, following annotated tags."""
+    ref = _api_json(f"{base}/git/ref/tags/{urllib.parse.quote(tag, safe='')}", fetch)
+    obj = ref.get("object") if isinstance(ref, dict) else None
+    for _ in range(5):  # annotated tags can point to other tags; don't follow forever
+        if not isinstance(obj, dict):
+            return None
+        if obj.get("type") == "commit":
+            return obj.get("sha")
+        if obj.get("type") != "tag" or not obj.get("sha"):
+            return None
+        tag_obj = _api_json(f"{base}/git/tags/{obj['sha']}", fetch)
+        obj = tag_obj.get("object") if isinstance(tag_obj, dict) else None
+    return None
+
+
+def commit_reachable(
+    repo: GitHubRepo, sha: str, fetch: Fetch, *, tags: list[str] | tuple[str, ...] = ()
+) -> bool | None:
     """Is ``sha`` part of the repository's own history?
 
-    ``None``: the commit doesn't exist at all. ``True``: it is in the default branch's history,
-    is the head of a branch, or is what a tag points to. ``False``: it exists but only outside
-    those, typically a commit pushed to a fork. Releases cut from a non-default branch that
-    has moved on since read as ``False``; tag them.
+    ``None``: the commit doesn't exist at all. ``True``: it is in the default branch's
+    history, is the head of a branch, or is what one of ``tags`` (annotated or not) points to.
+    ``False``: it exists but only outside those, typically a commit pushed to a fork. A release
+    cut from a branch that has moved on since, and left untagged, reads as ``False``.
     """
     base = f"{GITHUB_API}/repos/{repo.owner}/{repo.repo}"
     quoted = urllib.parse.quote(sha, safe="")
@@ -230,9 +250,9 @@ def commit_reachable(repo: GitHubRepo, sha: str, fetch: Fetch) -> bool | None:
     heads = _api_json(f"{base}/commits/{full_sha}/branches-where-head", fetch)
     if isinstance(heads, list) and heads:
         return True
-    tags = _api_json(f"{base}/tags?per_page=100", fetch)
-    if isinstance(tags, list):
-        for tag in tags:
-            if isinstance(tag, dict) and (tag.get("commit") or {}).get("sha") == full_sha:
-                return True
+    # Ask for the release's own tag spellings directly: a repository can have far more tags
+    # than one page lists, and a backport tag sits on a branch that has moved on since.
+    for tag in tags:
+        if _tag_commit(base, tag, fetch) == full_sha:
+            return True
     return False
