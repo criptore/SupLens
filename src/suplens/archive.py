@@ -63,13 +63,21 @@ def _clean_path(name: str) -> str | None:
     return "/".join(parts)
 
 
+_RECORD_CAP = 1024 * 1024  # legitimate gaps (pax global headers) are a few blocks
+
+
 class _LimitedStream(io.RawIOBase):
-    """A read-only view of a decompressed stream that refuses to go past ``limit`` bytes,
-    so a gzip bomb (even one made of zero blocks that tar skips) can't run forever."""
+    """A read-only, forward-only view of a decompressed stream.
+
+    It refuses to go past ``limit`` bytes, so a gzip bomb (even one made of zero blocks that
+    tar skips) can't run forever, and it records what is read from a marked position on, so
+    the blocks tar skips between two entries can be inspected without seeking back (seeking
+    back in a gzip stream means decompressing it again from the start)."""
 
     def __init__(self, raw: gzip.GzipFile, limit: int) -> None:
         self.raw = raw
         self.limit = limit
+        self.mark(0)
 
     def readable(self) -> bool:
         return True
@@ -77,15 +85,29 @@ class _LimitedStream(io.RawIOBase):
     def seekable(self) -> bool:
         return True
 
+    def mark(self, offset: int) -> None:
+        """Start recording the bytes read from ``offset`` on."""
+        self.rec_start = offset
+        self.rec = bytearray()
+        self.rec_len = 0  # bytes recorded, including those past the cap
+        self.rec_nonzero = False
+
     def _check(self) -> None:
         if self.raw.tell() > self.limit:
             raise ArchiveLimitError("archive unpacks to more than the size limit")
 
     def read(self, size: int = -1) -> bytes:
+        pos = self.raw.tell()
         if size is None or size < 0:
-            size = self.limit + 1 - self.raw.tell()
-        data = self.raw.read(min(size, self.limit + 1 - self.raw.tell()))
+            size = self.limit + 1 - pos
+        data = self.raw.read(min(size, self.limit + 1 - pos))
         self._check()
+        if pos == self.rec_start + self.rec_len and data:  # contiguous with the recording
+            room = _RECORD_CAP - len(self.rec)
+            if room > 0:
+                self.rec += data[:room]
+            self.rec_len += len(data)
+            self.rec_nonzero = self.rec_nonzero or bool(data.strip(b"\0"))
         return data
 
     def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
@@ -97,33 +119,19 @@ class _LimitedStream(io.RawIOBase):
         return self.raw.tell()
 
 
-def _only_global_headers(stream: _LimitedStream, start: int, end: int) -> bool:
-    """True if ``[start, end)`` holds only pax global headers (``git archive`` writes one
-    first); tarfile consumes those without returning a member."""
-    here = stream.tell()
-    pos = start
-    try:
-        while pos < end:
-            stream.seek(pos)
-            block = stream.read(tarfile.BLOCKSIZE)
-            try:
-                info = tarfile.TarInfo.frombuf(block, "utf-8", "surrogateescape")
-            except tarfile.HeaderError:
-                return False
-            if info.type != tarfile.XGLTYPE:
-                return False
-            pos += tarfile.BLOCKSIZE + -(-info.size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
-        return pos == end
-    finally:
-        stream.seek(here)
-
-
-def _only_zeros_after(stream: _LimitedStream, offset: int) -> bool:
-    stream.seek(offset)
-    while chunk := stream.read(1 << 16):
-        if chunk.strip(b"\0"):
+def _only_global_headers(gap: bytes) -> bool:
+    """True if ``gap`` holds only pax global headers (``git archive`` writes one first);
+    tarfile consumes those without returning a member."""
+    pos = 0
+    while pos < len(gap):
+        try:
+            info = tarfile.TarInfo.frombuf(gap[pos : pos + tarfile.BLOCKSIZE], "utf-8", "strict")
+        except (tarfile.HeaderError, UnicodeDecodeError):
             return False
-    return True
+        if info.type != tarfile.XGLTYPE:
+            return False
+        pos += tarfile.BLOCKSIZE + -(-info.size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+    return pos == len(gap)
 
 
 def read_tar_gz(
@@ -161,14 +169,19 @@ def read_tar_gz(
                 # every entry (directories, headers, links), not only files, so a tarball of
                 # empty entries can't exhaust memory.
                 tar.members = []
-                if member.offset != expected and not _only_global_headers(
-                    stream, expected, member.offset
+                gap = member.offset - expected
+                if gap and not (
+                    stream.rec_start == expected
+                    and stream.rec_len >= gap
+                    and gap <= len(stream.rec)
+                    and _only_global_headers(bytes(stream.rec[:gap]))
                 ):
                     files.hidden.append(
-                        f"{member.offset - expected} bytes of zero or invalid blocks before "
+                        f"{gap} bytes of zero or invalid blocks before "
                         f"{member.name}: tar stops there, npm reads on"
                     )
                 expected = tar.offset
+                stream.mark(expected)
                 entries += 1
                 if entries > max_files:
                     raise ArchiveLimitError(f"archive has more than {max_files} entries")
@@ -202,7 +215,8 @@ def read_tar_gz(
                     # an innocent first copy in tools that read only the first one.
                     files.anomalies.append(f"{path}: duplicate entry, the last one is kept")
                 files[path] = extracted.read()
-            if not _only_zeros_after(stream, expected):
+            # The last next() read everything after the last entry: it must all be zeros.
+            if stream.rec_start == expected and stream.rec_nonzero:
                 files.hidden.append("non-zero data after the last entry")
     except (tarfile.TarError, EOFError, OSError, gzip.BadGzipFile, zlib.error) as exc:
         raise ArchiveError(f"cannot read archive: {exc}") from exc

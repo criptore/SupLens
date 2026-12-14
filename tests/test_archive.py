@@ -155,3 +155,21 @@ def test_a_zero_bomb_hits_the_size_limit():
     bomb = gzip.compress(CLEAN_ENTRIES[0] + b"\0" * (4 * 1024 * 1024) + CLEAN_ENTRIES[1])
     with pytest.raises(ArchiveLimitError):
         read_tar_gz(bomb, max_total_size=1024 * 1024, max_files=10)
+
+
+def test_many_gaps_after_a_big_file_stay_linear():
+    import gzip
+    import time
+
+    # A tiny tgz: a 32 MB file of zeros, then 500 entries each behind a zero block.
+    parts = [_entry("package/big.bin", b"\0" * (32 * 1024 * 1024))]
+    for i in range(500):
+        parts += [b"\0" * 512, _entry(f"package/f{i}.js", b"x")]
+    tgz = gzip.compress(b"".join(parts) + b"\0" * 1024)
+    start = time.perf_counter()
+    files = read_tar_gz(tgz)
+    elapsed = time.perf_counter() - start
+    assert len(files) == 501 and len(files.hidden) == 500
+    # Seeking back in the gzip stream at each gap used to inflate everything again (several
+    # seconds here); reading forward only takes a small fraction of a second.
+    assert elapsed < 1, elapsed
