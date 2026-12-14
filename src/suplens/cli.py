@@ -67,7 +67,75 @@ def _build_parser() -> argparse.ArgumentParser:
         default="suspicious",
         help="verdict that makes the exit code 1 (default: suspicious)",
     )
+
+    watch = sub.add_parser(
+        "watch",
+        help="check recent releases of your packages (maintainer mode)",
+        description=(
+            "Check every release of the given packages published in the last hours. "
+            "Meant to run on a schedule. Exit code: 0 ok, 1 flagged, 3 error."
+        ),
+    )
+    watch.add_argument("packages", nargs="*", help="npm package names (default: from --manifest)")
+    watch.add_argument(
+        "--manifest", default="package.json", help="package.json to read the name from"
+    )
+    watch.add_argument(
+        "--since-hours", type=float, default=25.0, help="how far back to look (default: 25)"
+    )
+    watch.add_argument("--repo", metavar="OWNER/REPO", help="repository the packages come from")
+    watch.add_argument(
+        "--issues-repo",
+        metavar="OWNER/REPO",
+        help="open an issue there for each flagged release (needs GITHUB_TOKEN)",
+    )
+    watch.add_argument(
+        "--fail-on", choices=("suspicious", "review"), default="suspicious", help="alarm threshold"
+    )
     return parser
+
+
+def _watch(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    import os
+    from pathlib import Path
+
+    from suplens import github, watch
+
+    packages = list(args.packages)
+    if not packages:
+        try:
+            packages = watch.packages_from_manifest(Path(args.manifest))
+        except (OSError, ValueError) as exc:
+            parser.error(f"no packages given and cannot read {args.manifest}: {exc}")
+    for name in packages:
+        if not _NAME_RE.match(name):
+            parser.error(f"invalid npm package name: {name!r}")
+
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    tracker = None
+    if args.issues_repo:
+        if not token:
+            parser.error("--issues-repo needs a GITHUB_TOKEN environment variable")
+        tracker = github.IssueTracker(args.issues_repo, github.token_requester(token))
+
+    try:
+        outcome = watch.run_watch(
+            packages,
+            since=watch.since_hours(args.since_hours),
+            fail_on=args.fail_on,
+            repo=args.repo,
+            github_token=token,
+            tracker=tracker,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"suplens: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    watch.write_step_summary(outcome)
+    for error in outcome.errors:
+        print(f"suplens: {error}", file=sys.stderr)
+    if outcome.flagged:
+        return EXIT_FLAGGED
+    return EXIT_ERROR if outcome.errors else EXIT_OK
 
 
 def _exit_code(verdict: str, fail_on: str) -> int:
@@ -106,5 +174,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_ERROR
         print(report.to_json(result) if args.json else report.to_text(result, show_info=args.all))
         return _exit_code(result.verdict, args.fail_on)
+
+    if args.command == "watch":
+        return _watch(args, parser)
 
     return EXIT_USAGE  # unreachable: argparse enforces a command

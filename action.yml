@@ -1,0 +1,61 @@
+name: SupLens
+description: Get an issue in your repository when a release of your npm package doesn't match your code.
+author: SupLens contributors
+branding:
+  icon: eye
+  color: orange
+
+inputs:
+  packages:
+    description: Space-separated npm package names to watch. Defaults to the name in package.json.
+    required: false
+    default: ""
+  manifest:
+    description: package.json to read the package name from when `packages` is empty.
+    required: false
+    default: package.json
+  since-hours:
+    description: How far back to look for new releases. Keep it a bit longer than your schedule.
+    required: false
+    default: "25"
+  fail-on:
+    description: "Verdict that raises an alarm: `suspicious` (default) or `review`."
+    required: false
+    default: suspicious
+  create-issues:
+    description: Open an issue in this repository for each flagged release (needs `issues: write`).
+    required: false
+    default: "true"
+  github-token:
+    description: Token used to read this repository's source and to open issues.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install SupLens
+      shell: bash
+      run: python -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
+    - name: Check recent releases
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        SUPLENS_PACKAGES: ${{ inputs.packages }}
+        SUPLENS_MANIFEST: ${{ inputs.manifest }}
+        SUPLENS_SINCE: ${{ inputs.since-hours }}
+        SUPLENS_FAIL_ON: ${{ inputs.fail-on }}
+        SUPLENS_ISSUES: ${{ inputs.create-issues }}
+      run: |
+        args=(watch --manifest "$SUPLENS_MANIFEST" --since-hours "$SUPLENS_SINCE" \
+              --fail-on "$SUPLENS_FAIL_ON" --repo "$GITHUB_REPOSITORY")
+        if [ "$SUPLENS_ISSUES" = "true" ]; then
+          args+=(--issues-repo "$GITHUB_REPOSITORY")
+        fi
+        # Word splitting is intended: package names never contain spaces.
+        # shellcheck disable=SC2206
+        args+=($SUPLENS_PACKAGES)
+        suplens "${args[@]}"
