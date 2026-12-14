@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from suplens.findings import Finding, Severity
 from suplens.rules import (
     INSTALL_HOOKS,
+    entry_points,
     is_binary,
     is_code,
     new_content_findings,
@@ -23,9 +24,10 @@ from suplens.rules import (
 FileMap = Mapping[str, bytes]
 
 # Files that are commonly generated at build or publish time and never committed.
+# Only trusted when the project has a build step; `lib/` is left out because it is often
+# hand-written and committed.
 _BUILD_DIR_RE = re.compile(
-    r"^(?:dist|build|lib|out|esm|cjs|umd|es|es6|module|bundle|bundles|types|typings|_esm|_cjs"
-    r"|fesm\d*|esm\d*|browser|min)/"
+    r"^(?:dist|build|out|esm\d*|cjs|umd|bundles?|types|typings|_esm|_cjs|fesm\d*)/"
 )
 _GENERATED_RE = re.compile(r"\.(?:d\.[cm]?ts|map|min\.js|min\.css|tsbuildinfo)$")
 _SOURCE_EXTS = (".ts", ".tsx", ".mts", ".cts", ".coffee", ".jsx", ".svelte", ".vue")
@@ -140,6 +142,7 @@ def compare_releases(new: FileMap, old: FileMap, *, old_version: str) -> list[Fi
     findings += _install_hook_findings(new_pkg, old_pkg, origin=origin)
     findings += _dependency_findings(new_pkg, old_pkg, origin=origin)
 
+    entries = entry_points(new)
     for path in sorted(new):
         data = new[path]
         before = old.get(path)
@@ -158,17 +161,20 @@ def compare_releases(new: FileMap, old: FileMap, *, old_version: str) -> list[Fi
                     )
                 )
                 continue
-        elif is_binary(path, data) and not is_binary(path, before):
+        elif is_binary(path, data):
+            if is_binary(path, before):
+                # Native addons are rebuilt every release, but a swapped binary can't be
+                # read like code: worth knowing about, not alarming on its own.
+                severity, what = Severity.LOW, "binary file changed"
+            else:
+                severity, what = Severity.MEDIUM, "turned from text into a binary file"
             findings.append(
                 Finding(
-                    rule="binary",
-                    severity=Severity.MEDIUM,
-                    message=f"{path} turned from text into a binary file ({origin})",
-                    path=path,
+                    rule="binary", severity=severity, message=f"{path} {what} ({origin})", path=path
                 )
             )
             continue
-        findings += new_content_findings(path, data, before, origin=origin)
+        findings += new_content_findings(path, data, before, origin=origin, entries=entries)
     return findings
 
 
@@ -215,6 +221,7 @@ def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[
             )
     builds = _has_build_step(repo_pkg) or any(p.endswith((".ts", ".tsx")) for p in source)
 
+    entries = entry_points(package)
     unexplained, generated, modified = [], 0, []
     for path in sorted(package):
         if path == "package.json" or _DOC_RE.match(posixpath.basename(path)):
@@ -223,25 +230,39 @@ def compare_with_source(package: FileMap, source: FileMap, *, ref: str) -> list[
         in_repo = source.get(path)
         if in_repo is not None and in_repo.replace(b"\r\n", b"\n") == data.replace(b"\r\n", b"\n"):
             continue
-        expected = _is_expected_build_output(path, source)
+        code = is_code(path, data, entries)
         if in_repo is None:
             if (risky := risky_path_finding(path, origin=origin)) is not None:
                 findings.append(risky)
-            if expected:
+            if builds and _is_expected_build_output(path, source):
+                # Covered by the release-vs-release comparison instead: scanning a bundle
+                # against hand-written sources would flag every release.
                 generated += 1
             elif is_binary(path, data):
                 findings.append(
                     Finding("binary", Severity.MEDIUM, f"{path} is a binary file ({origin})", path)
                 )
-            elif is_code(path):
+            elif code:
                 unexplained.append(path)
-                findings += new_content_findings(path, data, None, origin=origin)
-        elif not expected:
-            # Build output is covered by the release-vs-release comparison instead: scanning
-            # it against hand-written sources would flag every bundle.
-            if is_code(path):
-                modified.append(path)
-            findings += new_content_findings(path, data, in_repo, origin=f"differs from {ref}")
+                findings += new_content_findings(path, data, None, origin=origin, entries=entries)
+            continue
+        # The file is in the repository and the published copy differs: never excused as
+        # build output, whatever its directory.
+        if is_binary(path, data):
+            findings.append(
+                Finding(
+                    "binary",
+                    Severity.MEDIUM,
+                    f"{path} is a binary file that differs from the repository at {ref}",
+                    path,
+                )
+            )
+            continue
+        if code:
+            modified.append(path)
+        findings += new_content_findings(
+            path, data, in_repo, origin=f"differs from {ref}", entries=entries
+        )
 
     if unexplained:
         findings.append(

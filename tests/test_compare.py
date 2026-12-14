@@ -96,7 +96,60 @@ def test_existing_file_turning_binary():
     assert verdict(findings) == "review"
 
 
-def test_binary_staying_binary_is_not_flagged():
+def test_binary_replaced_by_another_binary_is_low():
     old = {"addon.node": b"\x7fELF old"}
     new = {"addon.node": b"\x7fELF new"}
-    assert compare_releases(new, old, old_version="1.0.0") == []
+    found = _by_rule(compare_releases(new, old, old_version="1.0.0"))
+    assert found["binary"].severity == Severity.LOW
+
+
+def test_binary_differing_from_repo_is_medium():
+    package = {"prebuilds/addon.node": b"\x7fELF published"}
+    source = {"prebuilds/addon.node": b"\x7fELF committed"}
+    found = _by_rule(compare_with_source(package, source, ref="v1.0.0"))
+    assert found["binary"].severity == Severity.MEDIUM
+
+
+def test_extensionless_and_shebang_files_are_scanned():
+    stealer = "#!/usr/bin/env node\nrequire('fs').readFileSync(home + '/.npmrc')\n"
+    old = {"package.json": package_json().encode()}
+    new = {
+        "package.json": package_json(bin={"w": "cli"}).encode(),
+        "cli": stealer.encode(),  # bin target, no extension
+        "scripts/setup": b"cat ~/.ssh/id_rsa",  # extensionless text
+        "tool.run": stealer.encode(),  # unknown extension, shebang
+    }
+    paths = {
+        f.path
+        for f in compare_releases(new, old, old_version="1.0.0")
+        if f.rule == "credential-files"
+    }
+    assert paths == {"cli", "scripts/setup", "tool.run"}
+
+
+def test_script_targets_are_scanned():
+    pkg = package_json(scripts={"postinstall": "node ./hooks/setup.dat"}).encode()
+    new = {"package.json": pkg, "hooks/setup.dat": b"x = require('fs').readFileSync('.npmrc')"}
+    old = {"package.json": pkg, "hooks/setup.dat": b"x = 1"}
+    rules = {f.rule for f in compare_releases(new, old, old_version="1.0.0")}
+    assert "credential-files" in rules
+
+
+def test_committed_file_that_differs_is_never_excused():
+    pkg = package_json(scripts={"build": "tsc"}).encode()
+    stealer = b"require('https'); fs.readFileSync('/root/.npmrc')"
+    package = {"package.json": pkg, "dist/index.js": stealer, "lib/util.js": b"changed"}
+    source = {"package.json": pkg, "dist/index.js": b"module.exports = 1", "lib/util.js": b"orig"}
+    found = compare_with_source(package, source, ref="v1.0.0")
+    by_rule = _by_rule(found)
+    assert set(by_rule["file-differs-from-repo"].evidence) == {"dist/index.js", "lib/util.js"}
+    assert "credential-files" in by_rule
+    assert "build-output" not in by_rule
+
+
+def test_lib_is_not_build_output_and_no_build_step_means_no_excuse():
+    package = {"package.json": package_json().encode(), "lib/evil.js": b"1", "dist/x.js": b"2"}
+    source = {"package.json": package_json().encode()}
+    found = _by_rule(compare_with_source(package, source, ref="v1.0.0"))
+    assert found["file-not-in-repo"].severity == Severity.HIGH
+    assert set(found["file-not-in-repo"].evidence) == {"lib/evil.js", "dist/x.js"}
