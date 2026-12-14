@@ -69,10 +69,15 @@ def check_release(
 
     old_version = previous or release.previous_version
     if old_version:
-        old_release = npm.get_release(name, old_version, fetch=fetch)
-        old_files = npm.download_files(old_release, fetch=fetch)
-        old_version = old_release.version  # resolves a dist-tag given as --previous
-        findings += compare_releases(files, old_files, old_version=old_version)
+        # Each comparison runs on its own: one failing must not hide what the other finds.
+        try:
+            old_release = npm.get_release(name, old_version, fetch=fetch)
+            old_files = npm.download_files(old_release, fetch=fetch)
+        except (npm.NpmError, ArchiveError, http.HTTPError) as exc:
+            errors.append(f"could not compare with the previous release {old_version}: {exc}")
+        else:
+            old_version = old_release.version  # resolves a dist-tag given as --previous
+            findings += compare_releases(files, old_files, old_version=old_version)
     else:
         findings.append(
             Finding("first-release", Severity.INFO, "no earlier release to compare with")

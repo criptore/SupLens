@@ -105,3 +105,35 @@ def test_explicit_previous_is_reported():
     assert result.release.previous_version == "1.1.0"
     assert json.loads(report.to_json(result))["previous_version"] == "1.0.0"
     assert "compared with 1.0.0" in report.to_text(result)
+
+
+def test_previous_release_failure_still_compares_with_source():
+    web = _web()
+    web.repo_archive("acme/widget", "v1.0.1", CLEAN)
+    old_tarball = "https://registry.npmjs.org/widget/-/widget-1.0.0.tgz"
+
+    def fetch(url):
+        if url == old_tarball:
+            raise http.HTTPError(url, 503, "Service Unavailable")
+        return web(url)
+
+    result = check_release("widget", "1.0.1", fetch=fetch)
+    assert not result.complete and "previous release 1.0.0" in result.errors[0]
+    # The repository comparison still ran and caught the worm.
+    assert {"install-script", "file-not-in-repo"} <= {f.rule for f in result.findings}
+    assert result.verdict == "suspicious"
+
+
+def test_unknown_previous_version_is_incomplete():
+    web = FakeWeb()
+    web.publish("widget", {"1.0.0": CLEAN, "1.0.1": CLEAN})
+    result = check_release("widget", "1.0.1", previous="0.9.9", compare_source=False, fetch=web)
+    assert result.verdict == "ok" and not result.complete
+
+
+def test_typo_in_ref_is_incomplete_not_ok():
+    web = FakeWeb()
+    web.publish("widget", {"1.0.0": CLEAN, "1.0.1": CLEAN})
+    web.repo_archive("acme/widget", "v1.0.1", CLEAN)
+    result = check_release("widget", "1.0.1", ref="v1.0.l", fetch=web)
+    assert not result.complete and "not found" in result.errors[0]
