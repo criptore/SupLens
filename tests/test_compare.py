@@ -86,3 +86,17 @@ def test_dependency_spec_differs_from_repo():
     source = {"package.json": package_json(dependencies={"a": "^1"}).encode()}
     found = _by_rule(compare_with_source(package, source, ref="v1.0.0"))
     assert found["remote-dependency"].severity == Severity.MEDIUM
+
+
+def test_existing_file_turning_binary():
+    old = {"index.js": b"module.exports = 1"}
+    new = {"index.js": b"\x7fELF\x02\x01\x00\x00"}
+    findings = compare_releases(new, old, old_version="1.0.0")
+    assert _by_rule(findings)["binary"].path == "index.js"
+    assert verdict(findings) == "review"
+
+
+def test_binary_staying_binary_is_not_flagged():
+    old = {"addon.node": b"\x7fELF old"}
+    new = {"addon.node": b"\x7fELF new"}
+    assert compare_releases(new, old, old_version="1.0.0") == []

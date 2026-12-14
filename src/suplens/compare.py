@@ -158,6 +158,16 @@ def compare_releases(new: FileMap, old: FileMap, *, old_version: str) -> list[Fi
                     )
                 )
                 continue
+        elif is_binary(path, data) and not is_binary(path, before):
+            findings.append(
+                Finding(
+                    rule="binary",
+                    severity=Severity.MEDIUM,
+                    message=f"{path} turned from text into a binary file ({origin})",
+                    path=path,
+                )
+            )
+            continue
         findings += new_content_findings(path, data, before, origin=origin)
     return findings
 
