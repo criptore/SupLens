@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import posixpath
+import re
 import tarfile
 from collections.abc import Mapping
 
@@ -24,15 +25,33 @@ class ArchiveError(ValueError):
     """The archive is malformed, unsafe or too large."""
 
 
+class Files(dict[str, bytes]):
+    """``{relative_path: content}``, plus the entries that were dropped or overwritten.
+
+    Anomalies matter: ``npm pack`` never produces links, absolute paths or duplicate entries,
+    so a tarball that has them was crafted by hand.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.anomalies: list[str] = []
+
+
+_ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:)?/+")
+
+
 def _clean_path(name: str) -> str | None:
-    """Return a normalised relative path, or ``None`` if the entry must be refused."""
-    name = name.replace("\\", "/")
-    if name.startswith("/"):
+    """Normalise a member name the way node-tar does when npm installs a package.
+
+    Leading ``/`` and Windows drive letters are stripped (node-tar does the same, so the file
+    still lands inside the package). ``..`` components make node-tar skip the entry, so they
+    return ``None``.
+    """
+    name = _ABSOLUTE_RE.sub("", name.replace("\\", "/"))
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if not parts or ".." in parts:
         return None
-    norm = posixpath.normpath(name)
-    if norm in (".", "") or norm.startswith("../") or norm == "..":
-        return None
-    return norm
+    return "/".join(parts)
 
 
 def read_tar_gz(
@@ -42,25 +61,36 @@ def read_tar_gz(
     max_files: int = MAX_FILES,
     max_file_size: int = MAX_FILE_SIZE,
     max_total_size: int = MAX_TOTAL_SIZE,
-) -> dict[str, bytes]:
-    """Return ``{relative_path: content}`` for every regular file in a ``.tar.gz``.
+) -> Files:
+    """Return every regular file in a ``.tar.gz``, keyed by relative path.
 
     ``strip_components`` drops leading directories, like ``tar --strip-components``: npm
     tarballs wrap everything in ``package/`` and GitHub archives in ``<repo>-<ref>/``.
-    Symlinks, hard links, devices and unsafe paths are skipped, never followed.
+    Links, devices and ``..`` paths are never extracted; they and any absolute path, stray
+    top-level file or duplicate entry are listed in ``Files.anomalies``.
     """
-    files: dict[str, bytes] = {}
+    files = Files()
     total = 0
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
             for member in tar:
+                if member.isdir():
+                    continue
+                if member.type in (tarfile.XHDTYPE, tarfile.XGLTYPE):
+                    continue  # pax headers, handled by tarfile
                 if not member.isfile():
+                    kind = "link" if member.issym() or member.islnk() else "special file"
+                    files.anomalies.append(f"{member.name}: {kind} skipped")
                     continue
                 path = _clean_path(member.name)
                 if path is None:
+                    files.anomalies.append(f"{member.name}: unsafe path skipped")
                     continue
+                if _ABSOLUTE_RE.match(member.name.replace("\\", "/")):
+                    files.anomalies.append(f"{member.name}: absolute path made relative")
                 parts = path.split("/")
                 if len(parts) <= strip_components:
+                    files.anomalies.append(f"{member.name}: outside the top directory, skipped")
                     continue
                 path = "/".join(parts[strip_components:])
                 if member.size > max_file_size:
@@ -73,6 +103,10 @@ def read_tar_gz(
                 extracted = tar.extractfile(member)
                 if extracted is None:
                     continue
+                if path in files:
+                    # The last entry wins on extraction, so a later duplicate can hide behind
+                    # an innocent first copy in tools that read only the first one.
+                    files.anomalies.append(f"{path}: duplicate entry, the last one is kept")
                 files[path] = extracted.read()
     except (tarfile.TarError, EOFError, OSError) as exc:
         raise ArchiveError(f"cannot read archive: {exc}") from exc

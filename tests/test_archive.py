@@ -22,14 +22,42 @@ def _tgz_with(member: tarfile.TarInfo, data: bytes = b"") -> bytes:
 def test_skips_path_traversal():
     member = tarfile.TarInfo("package/../../etc/passwd")
     member.size = 3
-    assert read_tar_gz(_tgz_with(member, b"bad")) == {}
+    files = read_tar_gz(_tgz_with(member, b"bad"))
+    assert files == {}
+    assert "unsafe path" in files.anomalies[0]
 
 
 def test_skips_symlinks():
     member = tarfile.TarInfo("package/link")
     member.type = tarfile.SYMTYPE
     member.linkname = "/home/user/.npmrc"
-    assert read_tar_gz(_tgz_with(member)) == {}
+    files = read_tar_gz(_tgz_with(member))
+    assert files == {}
+    assert "link skipped" in files.anomalies[0]
+
+
+def test_absolute_paths_are_kept_like_node_tar():
+    member = tarfile.TarInfo("/package/setup.js")
+    member.size = 1
+    files = read_tar_gz(_tgz_with(member, b"x"))
+    assert files == {"setup.js": b"x"}
+    assert "absolute path" in files.anomalies[0]
+
+
+def test_duplicate_entries_keep_the_last_and_are_reported():
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for content in (b"innocent", b"payload"):
+            info = tarfile.TarInfo("package/index.js")
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    files = read_tar_gz(buf.getvalue())
+    assert files == {"index.js": b"payload"}
+    assert "duplicate" in files.anomalies[0]
+
+
+def test_clean_tarball_has_no_anomalies():
+    assert read_tar_gz(make_tgz({"index.js": "x", "./lib/a.js": "y"})).anomalies == []
 
 
 def test_rejects_oversized_files():
