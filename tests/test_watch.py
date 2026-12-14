@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from helpers import FakeWeb
 from test_check import CLEAN, WORM
 
-from suplens import cli
+from suplens import cli, http
 from suplens.github import IssueTracker
 from suplens.watch import recent_versions, run_watch, step_summary
 
@@ -89,3 +89,57 @@ def test_watch_cli_reads_manifest(tmp_path, monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert cli.main(["watch", "--manifest", str(manifest)]) == 0
     assert seen["packages"] == ["widget"]
+
+
+class BrokenGitHub(FakeGitHub):
+    def __init__(self, fail_get=False, fail_post=False):
+        super().__init__()
+        self.fail_get, self.fail_post = fail_get, fail_post
+
+    def __call__(self, method, url, payload):
+        if (method == "GET" and self.fail_get) or (method == "POST" and self.fail_post):
+            raise RuntimeError(f"{method} failed")
+        return super().__call__(method, url, payload)
+
+
+def _two_packages():
+    web = _web()
+    web.publish("other", {"1.0.0": CLEAN, "1.0.1": WORM})
+    return web
+
+
+def test_issue_creation_failure_keeps_watching():
+    tracker = IssueTracker("acme/widget", BrokenGitHub(fail_post=True))
+    outcome = run_watch(
+        ["widget", "other"], since=SINCE, tracker=tracker, fetch=_two_packages(), log=lambda _: None
+    )
+    assert [r.release.name for r in outcome.flagged] == ["widget", "other"]
+    assert len([e for e in outcome.errors if "cannot open an issue" in e]) == 2
+    assert "cannot open an issue" in step_summary(outcome)
+
+
+def test_issue_listing_failure_keeps_watching_without_opening_issues():
+    gh = BrokenGitHub(fail_get=True)
+    outcome = run_watch(
+        ["widget", "other"],
+        since=SINCE,
+        tracker=IssueTracker("acme/widget", gh),
+        fetch=_two_packages(),
+        log=lambda _: None,
+    )
+    assert len(outcome.flagged) == 2 and gh.created == []
+    assert "cannot list existing issues" in outcome.errors[0]
+
+
+def test_incomplete_checks_are_reported():
+    web = _web()
+
+    def fetch(url):
+        if "codeload" in url:
+            raise http.HTTPError(url, 403, "Forbidden")
+        return web(url)
+
+    later = datetime(2026, 1, 1, tzinfo=UTC)
+    outcome = run_watch(["widget"], since=later, fetch=fetch, log=lambda _: None)
+    assert any("widget@1.0.0" in e and "source repository" in e for e in outcome.errors)
+    assert "(incomplete)" in step_summary(outcome)

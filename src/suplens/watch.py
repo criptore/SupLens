@@ -70,8 +70,8 @@ def issue_body(result: CheckResult) -> str:
         "",
         f"- npm: https://www.npmjs.com/package/{r.name}/v/{r.version}",
     ]
-    if r.previous_version:
-        lines.append(f"- compared with: {r.previous_version}")
+    if result.previous_version:
+        lines.append(f"- compared with: {result.previous_version}")
     tree = result.source.tree if result.source else None
     if tree is not None:
         lines.append(f"- source: `{tree.repo}` at `{tree.ref}` ({tree.ref_kind})")
@@ -82,6 +82,8 @@ def issue_body(result: CheckResult) -> str:
         evidence = "<br>".join(f"`{_cell(e[:150])}`" for e in f.evidence[:3])
         message = _cell(f.message)
         lines.append(f"| {f.severity} | {message}{'<br>' + evidence if evidence else ''} |")
+    for error in result.errors:
+        lines.append(f"| error | {_cell(error)} (this part of the check did not run) |")
     lines += [
         "",
         "SupLens only reads package files, it never runs them. False alarm? "
@@ -111,7 +113,14 @@ def run_watch(
 ) -> WatchOutcome:
     threshold = SEVERITY_ORDER.get(fail_on, SEVERITY_ORDER["suspicious"])
     outcome = WatchOutcome([], [], [], [])
-    existing = tracker.existing_titles() if tracker else set()
+    existing: set[str] = set()
+    if tracker is not None:
+        try:
+            existing = tracker.existing_titles()
+        except Exception as exc:  # noqa: BLE001 (keep checking; the job still fails if flagged)
+            # Without the list we can't avoid duplicates, so don't open issues this run.
+            outcome.errors.append(f"cannot list existing issues, none will be opened: {exc}")
+            tracker = None
 
     for name in packages:
         try:
@@ -130,13 +139,18 @@ def run_watch(
                 outcome.errors.append(f"{name}@{version}: {exc}")
                 continue
             outcome.checked.append(result)
-            log(f"{name}@{version}: {result.verdict}")
+            log(f"{name}@{version}: {result.verdict}{'' if result.complete else ' (incomplete)'}")
+            outcome.errors += [f"{name}@{version}: {error}" for error in result.errors]
             if result.verdict == VERDICT_OK or SEVERITY_ORDER[result.verdict] < threshold:
                 continue
             outcome.flagged.append(result)
             title = issue_title(result)
             if tracker and title not in existing:
-                url = tracker.open(title, issue_body(result))
+                try:
+                    url = tracker.open(title, issue_body(result))
+                except Exception as exc:  # noqa: BLE001 (report it, keep watching)
+                    outcome.errors.append(f"{name}@{version}: cannot open an issue: {exc}")
+                    continue
                 existing.add(title)
                 if url:
                     outcome.issues.append(url)
@@ -151,7 +165,10 @@ def step_summary(outcome: WatchOutcome) -> str:
     for result in outcome.checked:
         r = result.release
         icon = {VERDICT_OK: "✅", VERDICT_SUSPICIOUS: "🚨"}.get(result.verdict, "⚠️")
-        lines.append(f"- {icon} `{r.name}@{r.version}`: {result.verdict}")
+        if result.verdict == VERDICT_OK and not result.complete:
+            icon = "❔"
+        note = "" if result.complete else " (incomplete)"
+        lines.append(f"- {icon} `{r.name}@{r.version}`: {result.verdict}{note}")
     for error in outcome.errors:
         lines.append(f"- ❌ {error}")
     return "\n".join(lines) + "\n"
