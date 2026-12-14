@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.parse
 from collections.abc import Callable
 
 from suplens import http
@@ -36,7 +37,25 @@ class IssueTracker:
         self.repo = repo
         self.send = send
 
+    def ensure_label(self) -> None:
+        """Create the ``suplens`` label if it's missing (GitHub drops unknown labels silently
+        for some tokens). Best effort: a failure here only weakens deduplication."""
+        try:
+            self.send(
+                "POST",
+                f"{API}/repos/{self.repo}/labels",
+                {"name": LABEL, "color": "d93f0b", "description": "Releases flagged by SupLens"},
+            )
+        except Exception:  # noqa: BLE001 (422 when it already exists)
+            pass
+
     def existing_titles(self) -> set[str]:
+        """Titles of SupLens issues, open or closed.
+
+        Labelled issues are listed first (a failure there is an error, raised to the caller).
+        Then, in case the label was missing or removed, a title search adds any issue opened
+        under the same title without it.
+        """
         titles: set[str] = set()
         for page in range(1, 11):
             url = (
@@ -48,6 +67,15 @@ class IssueTracker:
             titles.update(item.get("title", "") for item in batch if isinstance(item, dict))
             if len(batch) < 100:
                 break
+        query = urllib.parse.quote(f'repo:{self.repo} is:issue in:title "SupLens:"')
+        try:
+            found = self.send("GET", f"{API}/search/issues?q={query}&per_page=100", None)
+        except Exception:  # noqa: BLE001 (best effort, the labelled list already worked)
+            found = None
+        if isinstance(found, dict):
+            titles.update(
+                item.get("title", "") for item in found.get("items", []) if isinstance(item, dict)
+            )
         return titles
 
     def open(self, title: str, body: str) -> str | None:

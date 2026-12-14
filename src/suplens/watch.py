@@ -139,6 +139,7 @@ def run_watch(
     outcome = WatchOutcome([], [], [], [])
     existing: set[str] = set()
     if tracker is not None:
+        tracker.ensure_label()
         try:
             existing = tracker.existing_titles()
         except Exception as exc:  # noqa: BLE001 (keep checking; the job still fails if flagged)

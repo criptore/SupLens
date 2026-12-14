@@ -9,13 +9,20 @@ from suplens.watch import _cell, recent_versions, run_watch, step_summary
 
 
 class FakeGitHub:
-    def __init__(self, titles=()):
+    def __init__(self, titles=(), unlabelled=()):
         self.titles = list(titles)
+        self.unlabelled = list(unlabelled)
         self.created = []
+        self.labels = []
 
     def __call__(self, method, url, payload):
+        if method == "GET" and "/search/issues" in url:
+            return {"items": [{"title": t} for t in self.unlabelled]}
         if method == "GET":
             return [{"title": t} for t in self.titles] if url.endswith("page=1") else []
+        if url.endswith("/labels"):
+            self.labels.append(payload["name"])
+            return payload
         self.created.append(payload)
         self.titles.append(payload["title"])
         return {"html_url": f"https://github.com/acme/widget/issues/{len(self.created)}"}
@@ -185,3 +192,34 @@ def test_watch_opens_an_issue_for_a_tampered_tarball():
     )
     assert outcome.flagged and not outcome.errors
     assert "integrity" in gh.created[0]["body"]
+
+
+def test_watch_creates_the_label_and_dedups_unlabelled_issues():
+    gh = FakeGitHub(unlabelled=["SupLens: widget@1.0.1 needs a look"])
+    outcome = run_watch(
+        ["widget"],
+        since=SINCE,
+        tracker=IssueTracker("acme/widget", gh),
+        fetch=_web(),
+        log=lambda _: None,
+    )
+    assert gh.labels == ["suplens"]
+    assert gh.created == [] and outcome.already_reported
+
+
+def test_search_failure_does_not_block_issues():
+    class NoSearch(FakeGitHub):
+        def __call__(self, method, url, payload):
+            if "/search/" in url or url.endswith("/labels"):
+                raise RuntimeError("forbidden")
+            return super().__call__(method, url, payload)
+
+    gh = NoSearch()
+    outcome = run_watch(
+        ["widget"],
+        since=SINCE,
+        tracker=IssueTracker("acme/widget", gh),
+        fetch=_web(),
+        log=lambda _: None,
+    )
+    assert len(gh.created) == 1 and not outcome.errors
