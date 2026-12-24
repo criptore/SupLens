@@ -49,25 +49,33 @@ class FakeWeb:
         *,
         repository: str | None = "git+https://github.com/acme/widget.git",
         git_heads: dict[str, str] | None = None,
+        times: dict[str, str] | None = None,
+        provenance: tuple[str, ...] = (),
+        maintainers: tuple[str, ...] = ("alice",),
+        publisher: str = "alice",
     ) -> None:
-        versions, times = {}, {}
+        versions, published = {}, {}
         for i, (version, files) in enumerate(releases.items()):
             tgz = make_tgz(files)
             url = f"https://registry.npmjs.org/{name}/-/{name.split('/')[-1]}-{version}.tgz"
             self.routes[url] = tgz
             meta = {"name": name, "version": version}
             meta["dist"] = {"tarball": url, "integrity": integrity(tgz)}
+            meta["_npmUser"] = {"name": publisher}
+            if version in provenance:
+                meta["dist"]["attestations"] = {"url": "https://registry.npmjs.org/-/npm/v1/x"}
             if repository:
                 meta["repository"] = {"type": "git", "url": repository}
             if git_heads and version in git_heads:
                 meta["gitHead"] = git_heads[version]
             versions[version] = meta
-            times[version] = f"2026-01-{i + 1:02d}T00:00:00.000Z"
+            published[version] = (times or {}).get(version, f"2026-01-{i + 1:02d}T00:00:00.000Z")
         packument = {
             "name": name,
             "dist-tags": {"latest": list(releases)[-1]},
             "versions": versions,
-            "time": times,
+            "time": published,
+            "maintainers": [{"name": m} for m in maintainers],
         }
         self.routes[f"https://registry.npmjs.org/{name.replace('/', '%2F')}"] = json.dumps(
             packument

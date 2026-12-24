@@ -210,11 +210,13 @@ def read_tar_gz(
                 extracted = tar.extractfile(member)
                 if extracted is None:
                     continue
-                if path in files:
+                content = extracted.read()
+                if files.get(path, content) != content:
                     # The last entry wins on extraction, so a later duplicate can hide behind
-                    # an innocent first copy in tools that read only the first one.
+                    # an innocent first copy in tools that read only the first one. Identical
+                    # copies hide nothing, and pnpm packs the main file twice.
                     files.anomalies.append(f"{path}: duplicate entry, the last one is kept")
-                files[path] = extracted.read()
+                files[path] = content
             # The last next() read everything after the last entry: it must all be zeros.
             if stream.rec_start == expected and stream.rec_nonzero:
                 files.hidden.append("non-zero data after the last entry")

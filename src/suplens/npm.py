@@ -9,6 +9,7 @@ import re
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from suplens import http
@@ -41,6 +42,10 @@ class Release:
     git_head: str | None
     published_at: str | None
     previous_version: str | None
+    # Who published it, and whether npm holds a provenance attestation for it.
+    publisher: str | None = None
+    provenance: bool = False
+    maintainers: frozenset[str] = frozenset()
 
 
 def packument_url(name: str, registry: str = REGISTRY) -> str:
@@ -78,12 +83,32 @@ def semver_key(version: str) -> tuple | None:
     return (int(major), int(minor), int(patch), pre_key)
 
 
+# Worms publish several versions of a package within minutes, so the release right before a
+# malicious one is often malicious too, and comparing the two shows nothing new. Prefer a
+# baseline that has been public long enough for someone to notice.
+SETTLED_AFTER = timedelta(days=3)
+
+
+def parse_time(value: object) -> datetime | None:
+    """A registry timestamp as an aware datetime, or ``None`` if it isn't one."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 def previous_version(packument: dict, version: str) -> str | None:
     """The release to compare ``version`` against.
 
     That is the highest version below ``version`` among those published before it, so a 1.x
     backport published after 2.0 is still compared with the 1.x line. Falls back to publication
     order when versions aren't semver.
+
+    Releases published less than ``SETTLED_AFTER`` before ``version`` are passed over when there
+    is an older one to compare with.
     """
     times: dict[str, str] = packument.get("time") or {}
     versions = set((packument.get("versions") or {}).keys())
@@ -91,6 +116,20 @@ def previous_version(packument: dict, version: str) -> str | None:
     candidates = [
         v for v in versions if v != version and (published is None or times.get(v, "") < published)
     ]
+    released = parse_time(published)
+    if released is not None:
+        settled = [
+            v
+            for v in candidates
+            if (t := parse_time(times.get(v))) is not None and t <= released - SETTLED_AFTER
+        ]
+        baseline = _closest_before(settled, version, times)
+        if baseline is not None:
+            return baseline
+    return _closest_before(candidates, version, times)
+
+
+def _closest_before(candidates: list[str], version: str, times: dict[str, str]) -> str | None:
     if not candidates:
         return None
     target = semver_key(version)
@@ -139,7 +178,34 @@ def get_release(
         git_head=meta.get("gitHead"),
         published_at=(packument.get("time") or {}).get(version),
         previous_version=previous_version(packument, version),
+        publisher=_publisher(meta),
+        provenance=bool(dist.get("attestations")),
+        maintainers=maintainer_names(packument),
     )
+
+
+def _publisher(meta: dict[str, Any]) -> str | None:
+    user = meta.get("_npmUser")
+    name = user.get("name") if isinstance(user, dict) else None
+    return name if isinstance(name, str) else None
+
+
+def maintainer_names(packument: dict) -> frozenset[str]:
+    people = packument.get("maintainers")
+    people = people if isinstance(people, list) else []
+    return frozenset(
+        p["name"] for p in people if isinstance(p, dict) and isinstance(p.get("name"), str)
+    )
+
+
+def first_published(packument: dict) -> datetime | None:
+    """When the first version of a package was published.
+
+    Taken from the versions rather than from ``time.created``, which npm resets when it
+    replaces a malicious package with a placeholder."""
+    times = packument.get("time") or {}
+    parsed = [parse_time(t) for v, t in times.items() if v not in ("created", "modified")]
+    return min((t for t in parsed if t is not None), default=None)
 
 
 def verify_integrity(data: bytes, integrity: str | None, shasum: str | None) -> None:

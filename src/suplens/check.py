@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from suplens import http, npm
 from suplens.archive import ArchiveError, ArchiveLimitError
-from suplens.compare import compare_releases, compare_with_source
+from suplens.compare import (
+    compare_releases,
+    compare_with_source,
+    new_registry_dependencies,
+)
 from suplens.findings import Finding, Severity, verdict
 from suplens.source import SourceError, SourceLookup, find_source
 
@@ -112,6 +117,12 @@ def check_release(
         else:
             old_version = old_release.version  # resolves a dist-tag given as --previous
             findings += compare_releases(files, old_files, old_version=old_version)
+            findings += _publishing_findings(release, old_release)
+            dep_findings, dep_errors = _young_dependency_findings(
+                release, new_registry_dependencies(files, old_files), fetch=fetch
+            )
+            findings += dep_findings
+            errors += dep_errors
     else:
         findings.append(
             Finding("first-release", Severity.INFO, "no earlier release to compare with")
@@ -142,6 +153,81 @@ def check_release(
         previous_version=old_version,
         errors=errors,
     )
+
+
+# The npm user name shown for releases published from GitHub Actions without a token.
+CI_PUBLISHER = "GitHub Actions"
+
+
+def _publishing_findings(release: npm.Release, old: npm.Release) -> list[Finding]:
+    """A package that is published with provenance, then suddenly isn't: what a release pushed
+    from a laptop with a stolen token looks like when the project publishes from CI."""
+    if not old.provenance or release.provenance:
+        return []
+    # Still published by CI: more likely a broken workflow than a stolen token.
+    from_ci = release.publisher is not None and release.publisher == old.publisher == CI_PUBLISHER
+    who = f", published by {release.publisher}" if release.publisher else ""
+    return [
+        Finding(
+            "provenance-dropped",
+            Severity.MEDIUM if from_ci else Severity.HIGH,
+            f"{old.version} was published with a provenance attestation, this release has none"
+            + who,
+        )
+    ]
+
+
+# Attackers create the malicious dependency hours before the release that pulls it in.
+YOUNG_DEPENDENCY = timedelta(days=30)
+MAX_DEPENDENCY_LOOKUPS = 50
+
+
+def _young_dependency_findings(
+    release: npm.Release, added: list[str], *, fetch: npm.Fetch
+) -> tuple[list[Finding], list[str]]:
+    """Newly added dependencies that barely existed when the release came out."""
+    findings: list[Finding] = []
+    errors: list[str] = []
+    released = npm.parse_time(release.published_at)
+    if released is None:
+        return findings, errors
+    if len(added) > MAX_DEPENDENCY_LOOKUPS:
+        skipped = len(added) - MAX_DEPENDENCY_LOOKUPS
+        errors.append(f"too many new dependencies, the age of {skipped} was not checked")
+        added = added[:MAX_DEPENDENCY_LOOKUPS]
+    scope = release.name.split("/")[0] if release.name.startswith("@") else None
+    for name in added:
+        try:
+            packument = npm.fetch_packument(name, fetch=fetch)
+        except (npm.NpmError, http.HTTPError) as exc:
+            errors.append(f"could not check the new dependency {name}: {exc}")
+            continue
+        first = npm.first_published(packument)
+        if first is None or released - first >= YOUNG_DEPENDENCY:
+            continue
+        # Projects do split themselves into new packages. Still worth a look: whoever steals an
+        # account can also publish the dependency from it.
+        sibling = (scope is not None and name.startswith(f"{scope}/")) or bool(
+            release.maintainers & npm.maintainer_names(packument)
+        )
+        findings.append(
+            Finding(
+                "young-dependency",
+                Severity.MEDIUM if sibling else Severity.HIGH,
+                f"new dependency {name} was first published {_age(released - first)} this release",
+                path="package.json",
+                evidence=[f"{name}: first published {first:%Y-%m-%d %H:%M} UTC"],
+            )
+        )
+    return findings, errors
+
+
+def _age(delta: timedelta) -> str:
+    if delta < timedelta(0):
+        return "after"
+    if delta < timedelta(days=2):
+        return f"{int(delta.total_seconds() // 3600)} hours before"
+    return f"{delta.days} days before"
 
 
 def _tarball_finding(exc: Exception) -> Finding:
