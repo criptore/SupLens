@@ -38,8 +38,12 @@ def test_remote_dependency():
     old = {"package.json": package_json(dependencies={"a": "^1"}).encode()}
     new = {"package.json": package_json(dependencies={"a": "^1", "b": "github:evil/b"}).encode()}
     found = _by_rule(compare_releases(new, old, old_version="1.0.0"))
-    assert found["remote-dependency"].severity == Severity.MEDIUM
+    assert found["remote-dependency"].severity == Severity.HIGH
     assert found["new-dependencies"].evidence == ["b"]
+    # An npm: alias still comes from the registry.
+    new = {"package.json": package_json(dependencies={"a": "^1", "b": "npm:c@^1"}).encode()}
+    found = _by_rule(compare_releases(new, old, old_version="1.0.0"))
+    assert found["remote-dependency"].severity == Severity.MEDIUM
 
 
 def test_source_match_is_clean():
@@ -227,3 +231,16 @@ def test_peer_dependencies_count_unless_optional():
     assert remote == ["evil: github:evil/evil"]
     added = [f for f in found if f.rule == "new-dependencies"][0]
     assert added.evidence == ["evil"]
+
+
+def test_rebuilt_chunk_is_compared_with_the_chunk_it_replaces():
+    code = b"import { spawn } from 'node:child_process';\n"
+    old = {"dist/cli.AAAAAAAA.js": code}
+    assert compare_releases({"dist/cli.BBBBBBBB.js": code + b"x"}, old, old_version="1") == []
+    # What the new chunk adds is still reported...
+    stealer = code + b"readFileSync(home + '/.npmrc')\n"
+    found = _by_rule(compare_releases({"dist/cli.BBBBBBBB.js": stealer}, old, old_version="1"))
+    assert set(found) == {"credential-files"}
+    # ...and a chunk that is still there excuses nothing.
+    both = {**old, "dist/cli.BBBBBBBB.js": code}
+    assert "child-process" in _by_rule(compare_releases(both, old, old_version="1"))

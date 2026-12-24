@@ -173,3 +173,15 @@ def test_many_gaps_after_a_big_file_stay_linear():
     # Seeking back in the gzip stream at each gap used to inflate everything again (several
     # seconds here); reading forward only takes a small fraction of a second.
     assert elapsed < 1, elapsed
+
+
+def test_identical_duplicate_entries_are_harmless():
+    # pnpm packs the file named in `main` twice.
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for _ in range(2):
+            info = tarfile.TarInfo("package/index.js")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"1"))
+    files = read_tar_gz(buf.getvalue())
+    assert files == {"index.js": b"1"} and files.anomalies == []

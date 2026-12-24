@@ -63,6 +63,16 @@ def _scripts(pkg: dict) -> dict[str, str]:
     return {k: str(v) for k, v in scripts.items()} if isinstance(scripts, dict) else {}
 
 
+def new_registry_dependencies(new: FileMap, old: FileMap) -> list[str]:
+    """Runtime dependencies that ``new`` adds and installs by name from the registry."""
+    new_deps, old_deps = _deps(_package_json(new)), _deps(_package_json(old))
+    return sorted(
+        name
+        for name, spec in new_deps.items()
+        if name not in old_deps and not _REMOTE_SPEC_RE.match(spec)
+    )
+
+
 def _deps(pkg: dict) -> dict[str, str]:
     """Dependencies npm installs: regular, optional, and (npm 7+) peers that
     peerDependenciesMeta doesn't mark optional."""
@@ -88,6 +98,12 @@ _REMOTE_SPEC_RE = re.compile(
     r"^(?:https?:|git(?:\+\w+)?:|github:|gitlab:|bitbucket:|file:|link:|npm:"
     r"|[\w-]+/[\w.-]+(?:#|$))"
 )
+
+
+def _remote_severity(spec: str) -> Severity:
+    """A published package that starts pulling code from a git or tarball URL bypasses the
+    registry altogether, and popular packages don't do it. Aliases and local paths are milder."""
+    return Severity.MEDIUM if spec.startswith(("npm:", "file:", "link:")) else Severity.HIGH
 
 
 def _install_hook_findings(new: dict, old: dict, *, origin: str) -> list[Finding]:
@@ -139,7 +155,7 @@ def _dependency_findings(new: dict, old: dict, *, origin: str) -> list[Finding]:
             findings.append(
                 Finding(
                     rule="remote-dependency",
-                    severity=Severity.MEDIUM,
+                    severity=_remote_severity(spec),
                     message=f"new dependency {name} isn't a plain registry version ({origin})",
                     path="package.json",
                     evidence=[f"{name}: {spec}"],
@@ -159,6 +175,29 @@ def _dependency_findings(new: dict, old: dict, *, origin: str) -> list[Finding]:
     return findings
 
 
+# Bundlers put a content hash in chunk names: index.6pLw0FLK.js, cli-api-9v9AxcPO.js.
+_CHUNK_HASH_RE = re.compile(r"[.-][A-Za-z0-9_-]{8}(?=\.[cm]?js$)")
+
+
+def _renamed_chunks(new: FileMap, old: FileMap) -> dict[str, bytes]:
+    """For each new hashed chunk, the chunk(s) of the same name that disappeared.
+
+    Without this, a rebuilt chunk reads as a brand-new file and all its code as new. Only
+    chunks that are gone from the new release count, so nothing is excused by a file that is
+    still there."""
+    gone: dict[str, list[bytes]] = {}
+    for path in sorted(set(old) - set(new)):
+        name, hashed = _CHUNK_HASH_RE.subn("", path)
+        if hashed:
+            gone.setdefault(name, []).append(old[path])
+    renamed = {}
+    for path in set(new) - set(old):
+        name, hashed = _CHUNK_HASH_RE.subn("", path)
+        if hashed and name in gone:
+            renamed[path] = b"\n".join(gone[name])
+    return renamed
+
+
 def compare_releases(new: FileMap, old: FileMap, *, old_version: str) -> list[Finding]:
     """Findings for what release N added or changed compared with release N-1."""
     origin = f"new since {old_version}"
@@ -169,9 +208,10 @@ def compare_releases(new: FileMap, old: FileMap, *, old_version: str) -> list[Fi
     findings += _dependency_findings(new_pkg, old_pkg, origin=origin)
 
     entries = entry_points(new)
+    renamed = _renamed_chunks(new, old)
     for path in sorted(new):
         data = new[path]
-        before = old.get(path)
+        before = old.get(path, renamed.get(path))
         if before == data:
             continue
         if (gyp := _native_build_finding(path, origin, data, before)) is not None:

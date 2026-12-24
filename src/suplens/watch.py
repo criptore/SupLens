@@ -21,20 +21,13 @@ from suplens.github import IssueTracker
 SEVERITY_ORDER = {"review": 1, "suspicious": 2}
 
 
-def _parse_time(value: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
 def recent_versions(packument: dict, since: datetime) -> list[str]:
     """Versions published at or after ``since``, oldest first."""
     versions = (packument.get("versions") or {}).keys()
     times = packument.get("time") or {}
     recent = []
     for version in versions:
-        published = _parse_time(times.get(version, ""))
+        published = npm.parse_time(times.get(version))
         if published is not None and published >= since:
             recent.append((published, version))
     return [v for _, v in sorted(recent)]

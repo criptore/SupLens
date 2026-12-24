@@ -138,9 +138,10 @@ CONTENT_RULES: tuple[ContentRule, ...] = (
         "decode-and-run",
         Severity.HIGH,
         "decodes a payload and evaluates it",
+        # Function is matched case-sensitively: `function(` is everywhere in minified code.
         _rx(
-            r"""(?:eval|Function)\s*\([^\n]{0,200}(?:atob\(|Buffer\.from\([^)]*['"](?:base64|hex)['"])"""
-            r"""|(?:atob\(|Buffer\.from\([^)]*['"](?:base64|hex)['"])[^\n]{0,200}\b(?:eval|Function)\s*\("""
+            r"""(?:eval|(?-i:Function))\s*\([^\n]{0,200}(?:atob\(|Buffer\.from\([^)]*['"](?:base64|hex)['"])"""
+            r"""|(?:atob\(|Buffer\.from\([^)]*['"](?:base64|hex)['"])[^\n]{0,200}\b(?:eval|(?-i:Function))\s*\("""
             r"""|exec\(\s*base64\.b64decode"""
         ),
     ),
@@ -149,6 +150,14 @@ CONTENT_RULES: tuple[ContentRule, ...] = (
         Severity.LOW,
         "evaluates code built at runtime",
         _rx(r"\beval\s*\(|\bnew\s+Function\s*\(|\bvm\.runIn(?:New|This)?Context\("),
+    ),
+    ContentRule(
+        "hidden-code",
+        Severity.HIGH,
+        "hides code from reviewers (pushed far off-screen, or in invisible characters)",
+        # Code after a long run of spaces on a line that already has some, or a long run of
+        # Unicode variation selectors, which render as nothing and can encode any bytes.
+        _rx(r"[;,)}\]'\"\w][ \t]{200,}(?=[^\s/*])|[\ufe00-\ufe0f\U000e0100-\U000e01ef]{20,}"),
     ),
     ContentRule(
         "runtime-download",
@@ -298,6 +307,8 @@ def new_content_findings(
         if not fresh:
             continue
         severity, message = rule_info(rule_id)
+        if rule_id == "encoded-blob" and rule_id in old_hits:
+            severity = Severity.LOW  # embedded assets (WebAssembly, tables) change every release
         findings.append(
             Finding(
                 rule=rule_id,
