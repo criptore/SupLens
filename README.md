@@ -21,7 +21,8 @@ For every new version of a package you maintain, SupLens compares:
 
 1. **The published tarball vs. your Git tag.** A file present in the package but absent from your
    repository is a strong signal.
-2. **Version N vs. version N-1.** New install scripts, new network calls, reads of `~/.npmrc`, SSH
+2. **Version N vs. an earlier version** (at least 3 days old when possible, because worms publish
+   several versions in a row). New install scripts, new network calls, reads of `~/.npmrc`, SSH
    keys or environment variables, obfuscated code, unexpected binaries.
 
 If something looks off, it opens an issue in your repository, so you hear about it in minutes,
@@ -88,8 +89,13 @@ Exit codes: `0` ok, `1` flagged (`--fail-on review` to be stricter), `2` usage e
 
 | Check | Examples of what gets flagged |
 | --- | --- |
-| Release vs. previous release | new `preinstall`/`postinstall` hooks, new binaries, new workflow or coding agent config files, dependencies from git URLs, new code that reads `~/.npmrc` or SSH keys, dumps `process.env`, calls webhook or tunnel services, spawns processes, or is obfuscated |
+| Release vs. previous release | new `preinstall`/`postinstall` hooks, new binaries, new workflow or coding agent config files, dependencies from git URLs, new code that reads `~/.npmrc` or SSH keys, dumps `process.env`, calls webhook or tunnel services, spawns processes, or is obfuscated or hidden off-screen; a dependency created days before the release; provenance that disappears |
 | Release vs. repository | the commit npm recorded (`gitHead`) doesn't exist, no matching tag, install hooks or dependencies that aren't in the repo's `package.json`, code files that aren't in the repo |
+
+On 1,370 real hijacked releases from 2024 to 2026 (axios, Shai-Hulud…), SupLens rates 99%
+`suspicious`, against 0.4% of the releases of the 1,000 most downloaded packages. The rules were
+tuned on those same attacks: see [docs/benchmarks.md](docs/benchmarks.md) for the method, the
+limits and what is still missed.
 
 Only patterns that are **new** compared with the baseline count, so a library that has always used
 `child_process` isn't flagged on every release. Build output (`dist/`, `lib/`, files compiled from
@@ -100,8 +106,8 @@ TypeScript) isn't expected in the repository and is checked release against rele
 - [x] Project skeleton, license, CI
 - [x] `suplens check <package>@<version>`: release vs. previous release, release vs. repository
 - [x] Maintainer mode: scheduled GitHub Action that watches your packages and opens issues
-- [ ] Replays of real attacks (axios, Shai-Hulud, Mini Shai-Hulud) as test cases
-- [ ] Measure false alarms on the most downloaded packages and tune the rules
+- [x] Replays of real attacks (axios, Shai-Hulud, Mini Shai-Hulud)
+- [x] Measure false alarms on the most downloaded packages and tune the rules
 - [ ] Later: PyPI, an LLM second opinion on suspicious diffs, consumer-side checks on Dependabot PRs
 
 ## Development

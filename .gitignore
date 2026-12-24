@@ -12,3 +12,5 @@ htmlcov/
 .env
 # Downloaded package tarballs during local analysis
 .suplens-cache/
+# Benchmark output
+*.jsonl
